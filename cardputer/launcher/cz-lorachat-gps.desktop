@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=lorachat GPS
+Comment=M5 LoRa chat + GPS position beacons
+Exec=/usr/local/bin/cz-lorachat-gps
+Icon=share/images/cz-lorachat-gps.png
+Terminal=false
+Categories=Utility;
+StartupNotify=false

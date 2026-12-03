@@ -1,0 +1,42 @@
+#!/bin/sh
+# lorachat GPS installer - run on the CardputerZero from the unpacked repo (cardputer/ folder).
+#   ./install.sh            install / update
+#   ./install.sh --remove   remove the app (logs in ~/lorachat and settings are kept)
+set -e
+cd "$(dirname "$0")"
+H="$HOME"
+APP="$H/lorachat-gps"
+D=/usr/share/APPLaunch/applications/cz-lorachat-gps.desktop
+I=/usr/share/APPLaunch/share/images/cz-lorachat-gps.png
+
+if [ "$1" = "--remove" ]; then
+    sudo rm -f /usr/local/bin/cz-lorachat-gps "$D" "$I"
+    rm -rf "$APP"
+    systemctl --user restart APPLaunch 2>/dev/null || true
+    echo "Removed. Logs kept in $H/lorachat, settings in $H/.config/lorachat-gps"
+    exit 0
+fi
+
+# needs: python3 spidev, gpiod 2.x, smbus, serial, PIL, numpy, evdev (all on the stock image)
+python3 -c "import spidev, gpiod, smbus, serial, PIL, numpy, evdev" || {
+    echo "Missing Python modules (python3-spidev python3-libgpiod python3-smbus python3-serial python3-pil python3-numpy python3-evdev)"; exit 1; }
+for g in spi gpio i2c input video dialout; do
+    id -nG | grep -qw "$g" || echo "WARNING: $(id -un) is not in group '$g'"
+done
+
+mkdir -p "$APP"
+install -m 644 lorachat_gps.py "$APP/lorachat_gps.py"
+sed "s|@HOME@|$H|g" launcher/cz-lorachat-gps > /tmp/cz-lorachat-gps.$$
+sudo install -m 755 /tmp/cz-lorachat-gps.$$ /usr/local/bin/cz-lorachat-gps
+rm -f /tmp/cz-lorachat-gps.$$
+# Restart the launcher only when its entry is new or changed: a restart closes
+# whatever app is open.
+if cmp -s launcher/cz-lorachat-gps.desktop "$D" && cmp -s launcher/cz-lorachat-gps.png "$I"; then
+    echo "Launcher entry unchanged (no launcher restart). Quit and reopen 'lorachat GPS' to use the new version."
+else
+    sudo install -m 644 launcher/cz-lorachat-gps.desktop "$D"
+    sudo install -m 644 launcher/cz-lorachat-gps.png "$I"
+    echo "Restarting the M5 launcher (closes any open app)..."
+    systemctl --user restart APPLaunch 2>/dev/null || true
+fi
+echo "Installed. Open 'lorachat GPS' from the launcher. Logs: $H/lorachat/"
