@@ -1,0 +1,8 @@
+#!/bin/bash
+# lorachat - open the Heltec V3 LoRa simple chat in picocom.
+# Sends this computer's clock to the Heltec and redraws its screen
+# (2 s after opening, in case opening the port restarted the Heltec).
+# Quit picocom: Ctrl+A then Ctrl+X.
+P=${1:-/dev/ttyUSB0}
+( sleep 2; printf '\033]lc;T=%s\007\014' "$(date +%H:%M:%S)" > "$P" ) &
+exec picocom -q -b 115200 "$P"

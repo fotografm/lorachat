@@ -1,0 +1,641 @@
+/*
+ * LoRa_SimpleChat.ino - Heltec WiFi LoRa 32 V3 chat partner for the
+ * CardputerZero M5 "LoRa" app (Cap-LoRa-1262 1.0.4).
+ *
+ * On air (must match the M5 app, EU_868):
+ *   869.525 MHz, BW 125 kHz, SF12, CR 4/5, sync word 0x34 (RadioLib value),
+ *   preamble 20, explicit header, CRC on, normal IQ (RadioLib defaults).
+ *   Payload: 0x80|nicklen, nick (1-10 printable ASCII),
+ *            optional 0x1D + 8 upper-case hex = FNV-1a 32 of the replied text,
+ *            text (max 116 bytes, 107 with a reply reference).
+ *
+ * Serial (115200) draws a VT100 screen: messages on top, typing at the bottom.
+ * Use: picocom -b 115200 /dev/ttyUSB0      (quit: Ctrl+A Ctrl+X)
+ *
+ * Needs (installed separately, not part of this repository):
+ *   Heltec_ESP32_LoRa_v3 0.9.2 (MIT, Rop Gonggrijp), RadioLib 6.6.0 (MIT,
+ *   Jan Gromes), HotButton (MIT), ThingPulse SSD1306 OLED driver (MIT),
+ *   arduino-esp32 board package 3.0.7 (LGPL-2.1).
+ *
+ * The packet format follows lora_chat_protocol.hpp of
+ * github.com/CardputerZero/Cap-LoRa-1262 (MIT, (c) 2026 M5Stack CardputerZero
+ * Community); see THIRD_PARTY_NOTICES.md. This file was written for this
+ * project.
+ *
+ * Copyright (c) 2026 fotografm. MIT License, see LICENSE.
+ */
+
+#define HELTEC_POWER_BUTTON
+#include <heltec_unofficial.h>
+#include <Preferences.h>
+
+// ---- radio settings (same as the M5 app, EU_868) ----
+#define FREQUENCY        869.525
+#define BANDWIDTH        125.0
+#define SPREADING_FACTOR 12
+#define CODING_RATE      5
+#define SYNC_WORD        0x34
+#define PREAMBLE         20
+#define DEFAULT_POWER    -9      // dBm, low for desk tests; /power changes it
+#define DUTY_PERMILLE    100     // 10 % per hour, as the M5 app
+
+// ---- protocol limits (lora_chat_protocol.hpp) ----
+static const size_t RADIO_PAYLOAD = 127;
+static const size_t MAX_NICK      = 10;
+static const size_t MAX_MSG       = 116;
+static const size_t REPLY_REF     = 9;
+static const size_t MAX_REPLY_MSG = 107;
+
+// ---- state ----
+Preferences prefs;
+String nick = "heltec";
+int txPower = DEFAULT_POWER;
+volatile bool rxFlag = false;
+uint32_t rxCount = 0, txCount = 0, crcCount = 0, lostCount = 0, hdrErrCount = 0;
+uint32_t headerSeenAt = 0;        // millis when a valid header was seen, 0 = none
+float lastRssi = 0, lastSnr = 0;
+bool haveLast = false;
+long clockOffset = -1;           // seconds; -1 = show uptime
+
+struct Msg {
+  uint16_t num;
+  uint8_t kind;                  // 0 rx, 1 own, 2 info
+  String nick, text;
+  bool hasReply;
+  uint32_t replyId;
+  float rssi, snr;
+  uint32_t t;                    // seconds since boot
+};
+#define HIST 60
+Msg hist[HIST];
+int histLen = 0, histHead = 0;   // ring buffer
+uint16_t nextNum = 1;
+
+// duty-cycle log
+struct TxLog { uint32_t start; uint32_t air; };
+#define TXLOG 64
+TxLog txlog[TXLOG];
+int txlogPos = 0;
+
+// terminal
+int rows = 24, cols = 80;
+bool screenReady = false;
+String input;
+String status;
+int escState = 0;
+String escBuf;
+bool lastWasCR = false;
+
+// ---------------------------------------------------------------- helpers
+
+uint32_t fnv1a(const String &s) {
+  uint32_t v = 2166136261UL;
+  for (size_t i = 0; i < s.length(); i++) { v ^= (uint8_t)s[i]; v *= 16777619UL; }
+  return v;
+}
+
+bool printable(const String &s) {
+  for (size_t i = 0; i < s.length(); i++) if (s[i] < 0x20 || s[i] > 0x7e) return false;
+  return true;
+}
+
+// Make received bytes safe for the terminal: no control codes, valid UTF-8 only.
+String sanitize(const uint8_t *p, size_t n) {
+  String o;
+  size_t i = 0;
+  while (i < n) {
+    uint8_t c = p[i];
+    if (c >= 0x20 && c < 0x7f) { o += (char)c; i++; continue; }
+    size_t len = 0; uint32_t cp = 0;
+    if ((c & 0xE0) == 0xC0) { len = 2; cp = c & 0x1F; }
+    else if ((c & 0xF0) == 0xE0) { len = 3; cp = c & 0x0F; }
+    else if ((c & 0xF8) == 0xF0) { len = 4; cp = c & 0x07; }
+    bool ok = len && i + len <= n;
+    for (size_t k = 1; ok && k < len; k++) {
+      if ((p[i + k] & 0xC0) != 0x80) ok = false; else cp = (cp << 6) | (p[i + k] & 0x3F);
+    }
+    if (ok && cp >= 0xA0 && !(cp >= 0xD800 && cp <= 0xDFFF) && cp <= 0x10FFFF) {
+      for (size_t k = 0; k < len; k++) o += (char)p[i + k];
+      i += len;
+    } else { o += '?'; i++; }
+  }
+  return o;
+}
+
+String clockStr(uint32_t t) {
+  long s = (clockOffset >= 0) ? (long)((t + clockOffset) % 86400) : (long)t;
+  char b[16];
+  snprintf(b, sizeof b, "%02ld:%02ld:%02ld", (s / 3600) % 100, (s / 60) % 60, s % 60);
+  return String(b);
+}
+
+uint32_t dutyUsedMs() {
+  uint32_t now = millis(), used = 0;
+  for (int i = 0; i < TXLOG; i++)
+    if (txlog[i].air && now - txlog[i].start < 3600000UL) used += txlog[i].air;
+  return used;
+}
+
+Msg *findNum(uint16_t num) {
+  for (int i = 0; i < histLen; i++) {
+    Msg &m = hist[(histHead + HIST - 1 - i) % HIST];
+    if (m.num == num) return &m;
+  }
+  return nullptr;
+}
+
+Msg *findId(uint32_t id) {
+  for (int i = 0; i < histLen; i++) {
+    Msg &m = hist[(histHead + HIST - 1 - i) % HIST];
+    if (m.kind != 2 && fnv1a(m.text) == id) return &m;
+  }
+  return nullptr;
+}
+
+// ---------------------------------------------------------------- terminal
+
+#define GREEN  "\e[0;32;40m"
+#define BRIGHT "\e[0;1;32;40m"
+#define DIM    "\e[0;2;32;40m"
+#define REV    "\e[0;7;32m"
+
+int regionTop()    { return 2; }
+int regionBottom() { return rows - 5; }
+int dividerRow()   { return rows - 4; }
+int inputRow()     { return rows - 3; }   // 3 input lines
+int statusRow()    { return rows; }
+
+void at(int r, int c) { Serial.printf("\e[%d;%dH", r, c); }
+
+String pad(String s, int w) {
+  if ((int)s.length() > w) s = s.substring(0, w);
+  while ((int)s.length() < w) s += ' ';
+  return s;
+}
+
+// Lines (already wrapped) for one message.
+void msgLines(const Msg &m, String *out, int &n, int maxn) {
+  n = 0;
+  String head, body = m.text, colour;
+  if (m.kind == 2) { head = "    "; colour = DIM; }
+  else {
+    char nb[8]; snprintf(nb, sizeof nb, "#%-3u ", m.num);
+    head = String(nb) + clockStr(m.t) + (m.kind == 1 ? " [" + m.nick + "] " : " <" + m.nick + "> ");
+    colour = m.kind == 1 ? GREEN : BRIGHT;
+  }
+  String full = head + body;
+  int w = cols - 1;
+  int indent = m.kind == 2 ? 4 : 5;
+  String ind = pad("", indent);
+  size_t pos = 0;
+  bool first = true;
+  while (pos < full.length() && n < maxn) {
+    int room = first ? w : w - indent;
+    String piece = full.substring(pos, pos + room);
+    if (pos + room < full.length()) {               // break at a space if we can
+      int sp = piece.lastIndexOf(' ');
+      if (sp > room / 2) piece = piece.substring(0, sp + 1);
+    }
+    out[n++] = colour + (first ? "" : ind) + piece;
+    pos += piece.length();
+    first = false;
+  }
+  if (m.kind != 2 && m.hasReply && n < maxn) {
+    Msg *r = findId(m.replyId);
+    String rl;
+    if (r) rl = "     re #" + String(r->num) + " " + r->nick + ": " + r->text;
+    else { char b[24]; snprintf(b, sizeof b, "     re ?%08lX", (unsigned long)m.replyId); rl = b; }
+    out[n++] = String(DIM) + pad(rl, w).substring(0, w);
+  }
+  if (m.kind == 0 && n < maxn) {
+    char b[48]; snprintf(b, sizeof b, "     %.0f dBm  SNR %.1f dB", m.rssi, m.snr);
+    out[n++] = String(DIM) + b;
+  }
+}
+
+void placeCursor() {
+  int w = cols;
+  int p = 2 + input.length();
+  int r = inputRow() + p / w, c = p % w + 1;
+  if (r > inputRow() + 2) { r = inputRow() + 2; c = w; }
+  at(r, c);
+  Serial.print(BRIGHT);
+}
+
+void drawDivider() {
+  char b[160];
+  uint32_t used = dutyUsedMs();
+  if (haveLast)
+    snprintf(b, sizeof b, "-- %.3f SF%d/%dk %ddBm -- duty %.1f%% -- last %.0fdBm %.1fdB -- rx %lu tx %lu bad %lu ",
+             FREQUENCY, SPREADING_FACTOR, (int)BANDWIDTH, txPower, used / 36000.0, lastRssi, lastSnr,
+             (unsigned long)rxCount, (unsigned long)txCount, (unsigned long)(crcCount + lostCount + hdrErrCount));
+  else
+    snprintf(b, sizeof b, "-- %.3f SF%d/%dk %ddBm -- duty %.1f%% -- rx %lu tx %lu bad %lu ",
+             FREQUENCY, SPREADING_FACTOR, (int)BANDWIDTH, txPower, used / 36000.0,
+             (unsigned long)rxCount, (unsigned long)txCount, (unsigned long)(crcCount + lostCount + hdrErrCount));
+  String s(b);
+  while ((int)s.length() < cols) s += '-';
+  at(dividerRow(), 1);
+  Serial.print(DIM); Serial.print(s.substring(0, cols));
+}
+
+void drawStatus() {
+  size_t lim = MAX_MSG;
+  String left = status.length() ? status : String("Enter=send  /help  Ctrl+L=redraw");
+  String right = String(input.length()) + "/" + String(lim) + " ";
+  String s = " " + left;
+  int gap = cols - (int)s.length() - (int)right.length();
+  while (gap-- > 0) s += ' ';
+  s += right;
+  at(statusRow(), 1);
+  Serial.print(REV); Serial.print(s.substring(0, cols)); Serial.print(GREEN);
+}
+
+void drawInput() {
+  String full = "> " + input;
+  for (int i = 0; i < 3; i++) {
+    at(inputRow() + i, 1);
+    Serial.print(BRIGHT "\e[2K");
+    int a = i * cols;
+    if (a < (int)full.length()) Serial.print(full.substring(a, a + cols));
+  }
+  drawStatus();
+  placeCursor();
+}
+
+void drawTitle() {
+  at(1, 1);
+  String t = " LoRa simple chat  -  Heltec V3 <-> CardputerZero M5 LoRa  -  nick: " + nick;
+  Serial.print(REV); Serial.print(pad(t, cols)); Serial.print(GREEN);
+}
+
+void appendLines(String *ls, int n) {
+  for (int i = 0; i < n; i++) {
+    at(regionBottom(), 1);
+    Serial.print("\n\r" GREEN "\e[2K");
+    Serial.print(ls[i]);
+  }
+}
+
+void drawFull() {
+  Serial.print("\e[0m" GREEN "\e[r\e[2J");
+  Serial.printf("\e[%d;%dr", regionTop(), regionBottom());
+  drawTitle();
+  // replay the newest messages that fit
+  int height = regionBottom() - regionTop() + 1;
+  int start = 0, count = 0;
+  String tmp[12];
+  for (int i = 0; i < histLen; i++) {                // count back from newest
+    int n; msgLines(hist[(histHead + HIST - 1 - i) % HIST], tmp, n, 12);
+    if (count + n > height) break;
+    count += n; start = i + 1;
+  }
+  for (int i = start - 1; i >= 0; i--) {
+    int n; msgLines(hist[(histHead + HIST - 1 - i) % HIST], tmp, n, 12);
+    appendLines(tmp, n);
+  }
+  drawDivider();
+  drawInput();
+  screenReady = true;
+}
+
+void querySize() { Serial.print("\e7\e[999;999H\e[6n\e8"); }
+
+// ---------------------------------------------------------------- OLED
+
+void drawOled() {
+  display.clear();
+  display.setFont(ArialMT_Plain_10);
+  display.setTextAlignment(TEXT_ALIGN_LEFT);
+  display.drawString(0, 0, "LoRa chat " + nick);
+  int y = 12;
+  // simple: last 5 chat lines, oldest first
+  int idx[5], c = 0;
+  for (int i = 0; i < histLen && c < 5; i++) {
+    int j = (histHead + HIST - 1 - i) % HIST;
+    if (hist[j].kind != 2) idx[c++] = j;
+  }
+  for (int i = c - 1; i >= 0; i--) {
+    Msg &m = hist[idx[i]];
+    display.drawString(0, y, (m.kind == 1 ? ">" : "") + m.nick + ": " + m.text);
+    y += 10;
+  }
+  display.display();
+}
+
+// ---------------------------------------------------------------- messages
+
+void addMsg(const Msg &src) {
+  Msg &m = hist[histHead];
+  m = src;
+  if (m.kind != 2) m.num = nextNum++;
+  histHead = (histHead + 1) % HIST;
+  if (histLen < HIST) histLen++;
+  if (screenReady) {
+    String ls[12]; int n;
+    msgLines(m, ls, n, 12);
+    appendLines(ls, n);
+    drawDivider();
+    drawInput();
+  }
+  if (m.kind != 2) drawOled();
+}
+
+void info(const String &s) {
+  Msg m; m.kind = 2; m.text = s; m.hasReply = false; m.t = millis() / 1000;
+  addMsg(m);
+}
+
+void setStatus(const String &s) {
+  status = s;
+  if (screenReady) { drawStatus(); placeCursor(); }
+}
+
+// ---------------------------------------------------------------- radio
+
+void rx() { rxFlag = true; }
+
+void startRx() {
+  radio.setDio1Action(rx);
+  // plain call: the library's RADIOLIB() macro prints to Serial and spoils the screen
+  int st = radio.startReceive(RADIOLIB_SX126X_RX_TIMEOUT_INF,
+                              RADIOLIB_SX126X_IRQ_RX_DEFAULT | RADIOLIB_SX126X_IRQ_HEADER_VALID,
+                              RADIOLIB_SX126X_IRQ_RX_DONE);
+  if (st != RADIOLIB_ERR_NONE) setStatus("startReceive failed (" + String(st) + ")");
+  headerSeenAt = 0;
+}
+
+// Poll the radio for frames that started (valid header) but never completed,
+// and for header errors. Neither raises DIO1, so they were invisible before.
+void pollRadio() {
+  static uint32_t lastPoll = 0;
+  if (rxFlag || millis() - lastPoll < 50) return;
+  lastPoll = millis();
+  uint16_t irq = radio.getIrqStatus();
+  if (irq & RADIOLIB_SX126X_IRQ_HEADER_ERR) {
+    hdrErrCount++;
+    info("Header error (frame heard, header damaged)");
+    startRx();
+    return;
+  }
+  if ((irq & RADIOLIB_SX126X_IRQ_HEADER_VALID) && !(irq & RADIOLIB_SX126X_IRQ_RX_DONE)) {
+    if (!headerSeenAt) headerSeenAt = millis() | 1;
+    else if (millis() - headerSeenAt > 6000) {   // longest SF12 frame is ~5 s
+      lostCount++;
+      info("Lost frame: header received, packet never completed");
+      startRx();
+    }
+  }
+}
+
+void handleRx() {
+  rxFlag = false;
+  size_t len = radio.getPacketLength();
+  uint8_t buf[256];
+  if (len > sizeof buf) len = sizeof buf;
+  int st = radio.readData(buf, len);
+  float rssi = radio.getRSSI(), snr = radio.getSNR();
+  startRx();
+  if (st == RADIOLIB_ERR_CRC_MISMATCH) {
+    crcCount++;
+    info("CRC error, " + String(len) + " bytes, " + String(rssi, 0) + " dBm");
+    return;
+  }
+  if (st != RADIOLIB_ERR_NONE || len == 0) return;
+  rxCount++; lastRssi = rssi; lastSnr = snr; haveLast = true;
+
+  Msg m; m.kind = 0; m.rssi = rssi; m.snr = snr; m.t = millis() / 1000; m.hasReply = false; m.replyId = 0;
+  uint8_t marker = buf[0];
+  size_t nl = marker & 0x7F;
+  bool chat = (marker & 0x80) && nl > 0 && nl <= MAX_NICK && len > 1 + nl;
+  if (chat) for (size_t i = 0; i < nl; i++) if (buf[1 + i] < 0x20 || buf[1 + i] > 0x7e) chat = false;
+  if (chat) {
+    m.nick = "";
+    for (size_t i = 0; i < nl; i++) m.nick += (char)buf[1 + i];
+    const uint8_t *p = buf + 1 + nl;
+    size_t pl = len - 1 - nl;
+    if (pl > REPLY_REF && p[0] == 0x1D) {
+      bool ok = true; uint32_t id = 0;
+      for (size_t i = 1; i < REPLY_REF; i++) {
+        char d = p[i];
+        if (d >= '0' && d <= '9') id = (id << 4) | (d - '0');
+        else if (d >= 'A' && d <= 'F') id = (id << 4) | (d - 'A' + 10);
+        else ok = false;
+      }
+      if (ok) { m.hasReply = true; m.replyId = id; p += REPLY_REF; pl -= REPLY_REF; }
+    }
+    m.text = sanitize(p, pl);
+  } else {
+    m.nick = "?";
+    m.text = "[no nickname, " + String(len) + " B] " + sanitize(buf, len);
+  }
+  heltec_led(20); delay(30); heltec_led(0);
+  addMsg(m);
+}
+
+void sendText(const String &text, Msg *replyTo) {
+  size_t lim = replyTo ? MAX_REPLY_MSG : MAX_MSG;
+  if (text.length() == 0) return;
+  if (text.length() > lim) { setStatus("Too long: " + String(text.length()) + "/" + String(lim)); return; }
+  if (text.length() + nick.length() + 1 + (replyTo ? REPLY_REF : 0) > RADIO_PAYLOAD) {
+    setStatus("Too long with this nickname"); return;
+  }
+  uint8_t buf[RADIO_PAYLOAD];
+  size_t n = 0;
+  buf[n++] = 0x80 | nick.length();
+  for (size_t i = 0; i < nick.length(); i++) buf[n++] = nick[i];
+  if (replyTo) {
+    const char *hx = "0123456789ABCDEF";
+    uint32_t id = fnv1a(replyTo->text);
+    buf[n++] = 0x1D;
+    for (int s = 28; s >= 0; s -= 4) buf[n++] = hx[(id >> s) & 0xF];
+  }
+  for (size_t i = 0; i < text.length(); i++) buf[n++] = text[i];
+
+  uint32_t air = radio.getTimeOnAir(n) / 1000;
+  uint32_t budget = 3600000UL / 1000 * DUTY_PERMILLE;
+  uint32_t used = dutyUsedMs();
+  if (used + air > budget) {
+    setStatus("Duty cycle limit (10%/h): wait, " + String((used + air - budget) / 1000 + 1) + " s of airtime over");
+    return;
+  }
+  setStatus("Sending... " + String(air / 1000.0, 1) + " s on air");
+  radio.clearDio1Action();
+  heltec_led(50);
+  uint32_t t0 = millis();
+  int st = radio.transmit(buf, n);
+  uint32_t dt = millis() - t0;
+  heltec_led(0);
+  startRx();
+  if (st != RADIOLIB_ERR_NONE) { setStatus("TX failed (" + String(st) + ")"); return; }
+  txlog[txlogPos] = {t0, dt};
+  txlogPos = (txlogPos + 1) % TXLOG;
+  txCount++;
+  Msg m; m.kind = 1; m.nick = nick; m.text = text; m.t = t0 / 1000;
+  m.hasReply = replyTo != nullptr; m.replyId = replyTo ? fnv1a(replyTo->text) : 0;
+  input = "";
+  status = "Sent, " + String(dt / 1000.0, 1) + " s on air";
+  addMsg(m);
+}
+
+// ---------------------------------------------------------------- commands
+
+void help() {
+  info("Type a message and press Enter to send it to the public channel.");
+  info("/r N text   reply to message #N");
+  info("/nick NAME  set nickname (1-10 printable ASCII), now: " + nick);
+  info("/power DBM  TX power -9..22, now: " + String(txPower) + " dBm");
+  info("/time HH:MM set clock (lorachat sets it from the computer)    /clear  clear messages");
+  info("Ctrl+L redraw (also after resizing)    Ctrl+U clear input line");
+}
+
+void command(String line) {
+  String cmd = line, arg;
+  int sp = line.indexOf(' ');
+  if (sp > 0) { cmd = line.substring(0, sp); arg = line.substring(sp + 1); arg.trim(); }
+  input = "";
+  if (cmd == "/help" || cmd == "/?") { help(); setStatus(""); }
+  else if (cmd == "/nick") {
+    if (arg.length() < 1 || arg.length() > MAX_NICK || !printable(arg)) { setStatus("Nickname: 1-10 printable ASCII"); return; }
+    nick = arg; prefs.putString("nick", nick);
+    if (screenReady) drawTitle();
+    info("Nickname is now " + nick); setStatus(""); drawOled();
+  }
+  else if (cmd == "/power") {
+    int p = arg.toInt();
+    if (arg.length() == 0 || p < -9 || p > 22) { setStatus("Power: -9..22 dBm"); return; }
+    if (radio.setOutputPower(p) != RADIOLIB_ERR_NONE) { setStatus("setOutputPower failed"); return; }
+    txPower = p; prefs.putInt("power", p);
+    startRx();
+    info("TX power " + String(p) + " dBm (current limit " + String(radio.getCurrentLimit(), 0) + " mA)"); setStatus("");
+  }
+  else if (cmd == "/time") {
+    int c = arg.indexOf(':');
+    if (c < 1) { setStatus("Use /time HH:MM"); return; }
+    setClock(arg.substring(0, c).toInt() % 24, arg.substring(c + 1).toInt() % 60, 0, false); setStatus("");
+  }
+  else if (cmd == "/clear") {
+    histLen = 0; histHead = 0;
+    status = ""; drawFull(); drawOled();
+  }
+  else if (cmd == "/r") {
+    int sp2 = arg.indexOf(' ');
+    if (sp2 < 1) { setStatus("Use /r N text"); return; }
+    Msg *r = findNum(arg.substring(0, sp2).toInt());
+    if (!r) { setStatus("No message #" + arg.substring(0, sp2)); return; }
+    String t = arg.substring(sp2 + 1);
+    input = line;                     // keep the line if sending fails
+    sendText(t, r);
+  }
+  else { setStatus("Unknown command, try /help"); }
+  if (screenReady) drawInput();
+}
+
+// ---------------------------------------------------------------- keyboard
+
+void setClock(int h, int m, int sec, bool fromPc) {
+  long s = h * 3600L + m * 60L + sec;
+  clockOffset = (s - (long)(millis() / 1000) % 86400 + 86400) % 86400;
+  char b[48];
+  snprintf(b, sizeof b, "Clock set %s: %02d:%02d:%02d", fromPc ? "from computer" : "by hand", h, m, sec);
+  info(b);
+  if (screenReady) drawFull();               // re-stamp the history
+}
+
+void oscCommand(const String &s) {
+  int h, m, sec;
+  if (s.startsWith("lc;T=") && sscanf(s.c_str() + 5, "%d:%d:%d", &h, &m, &sec) == 3 &&
+      h >= 0 && h < 24 && m >= 0 && m < 60 && sec >= 0 && sec < 60)
+    setClock(h, m, sec, true);
+}
+
+void handleChar(char c) {
+  if (escState == 1) { escState = (c == '[') ? 2 : (c == ']') ? 3 : 0; escBuf = ""; return; }
+  if (escState == 3 || escState == 4) {      // OSC string, ends with BEL or ESC backslash
+    if (c == 0x07 || (escState == 4 && c == '\\')) { escState = 0; oscCommand(escBuf); return; }
+    if (c == 0x1B) { escState = 4; return; }
+    escState = 3;
+    if (escBuf.length() < 40) escBuf += c;
+    return;
+  }
+  if (escState == 2) {
+    if ((c >= '0' && c <= '9') || c == ';') { if (escBuf.length() < 16) escBuf += c; return; }
+    escState = 0;
+    if (c == 'R') {                   // cursor position report = terminal size
+      int sc = escBuf.indexOf(';');
+      int r = escBuf.substring(0, sc).toInt(), cl = escBuf.substring(sc + 1).toInt();
+      if (r >= 10 && cl >= 40 && (r != rows || cl != cols)) { rows = r; cols = cl; drawFull(); }
+    }
+    return;
+  }
+  if (c == 0x1B) { escState = 1; return; }
+
+  if (!screenReady) { drawFull(); querySize(); }
+  bool wasCR = lastWasCR; lastWasCR = (c == '\r');
+
+  if (c == '\r' || c == '\n') {
+    if (c == '\n' && wasCR) return;
+    String line = input; line.trim();
+    if (line.length() == 0) return;
+    status = "";
+    if (line[0] == '/') command(line);
+    else sendText(line, nullptr);
+    if (screenReady) drawInput();
+    return;
+  }
+  if (c == 0x0C) { querySize(); drawFull(); return; }                  // Ctrl+L
+  if (c == 0x15) { input = ""; drawInput(); return; }                  // Ctrl+U
+  if (c == 0x7F || c == 0x08) {
+    if (input.length()) { input.remove(input.length() - 1); drawInput(); }
+    return;
+  }
+  if (c >= 0x20 && c <= 0x7e) {
+    size_t lim = input.startsWith("/") ? 200 : MAX_MSG;
+    if (input.length() < lim) {
+      input += c;
+      if (status.length()) { status = ""; drawInput(); }
+      else {
+        Serial.print(c);              // fast path: just echo
+        if ((2 + input.length()) % cols == 0) placeCursor();
+        drawStatus(); placeCursor();
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- setup / loop
+
+void setup() {
+  Serial.setRxBufferSize(1024);
+  heltec_setup();
+  prefs.begin("lorachat", false);
+  nick = prefs.getString("nick", "heltec");
+  txPower = prefs.getInt("power", DEFAULT_POWER);
+
+  int st = radio.begin(FREQUENCY, BANDWIDTH, SPREADING_FACTOR, CODING_RATE, SYNC_WORD, txPower, PREAMBLE);
+  if (st != RADIOLIB_ERR_NONE) {
+    display.clear(); display.drawString(0, 0, "Radio init failed " + String(st)); display.display();
+    Serial.printf("Radio init failed %d\r\n", st);
+    while (true) heltec_delay(1000);
+  }
+  // RadioLib 6.6 begin() sets the PA current limit (OCP) to 60 mA, which caps the
+  // output at about 14 dBm. 140 mA (same as the M5 app) allows the full 22 dBm.
+  radio.setCurrentLimit(140.0);
+  startRx();
+  drawOled();
+  drawFull();
+  querySize();
+  info("Ready. 869.525 MHz SF12 BW125 CR4/5 sync 0x34. Type /help for commands.");
+}
+
+void loop() {
+  heltec_loop();
+  if (rxFlag) handleRx();
+  else pollRadio();
+  while (Serial.available()) handleChar((char)Serial.read());
+  static uint32_t lastDiv = 0;
+  if (screenReady && millis() - lastDiv > 10000) {   // keep the duty figure fresh
+    lastDiv = millis();
+    drawDivider(); placeCursor();
+  }
+}
