@@ -229,7 +229,7 @@ The installer (Debian 13) installs `python3-serial`, `python3-aiohttp` and
 |---|---|
 | 80 | landing page: clock, Chat and Map buttons, live Heltec status |
 | 8082 | browser chat in terminal style, works well on a phone; tap a message to reply |
-| 8081 | live map (Leaflet + OpenStreetMap): one coloured track per sender per day, day picker, GPX downloads; refreshes every 15 s |
+| 8081 | live map (Leaflet + OpenStreetMap): one coloured track per sender per day (the first in red), day picker, GPX downloads, **Delete track** (asks first; removes that day's position messages from the log and its GPX files, chat messages stay); refreshes every 15 s |
 
 Messages sent from the web page go out under the Heltec's nickname. **There is
 no login:** run it on a LAN or VPN only, never open the ports to the internet.

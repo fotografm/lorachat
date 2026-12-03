@@ -30,6 +30,7 @@ select, button {
     background: #000; color: #50ff50; border: 1px solid #50ff50;
     font: inherit; padding: 2px 6px; cursor: pointer;
 }
+#del { color: #ff2828; border-color: #ff2828; }
 #gpx a { color: #ffc83c; margin-right: 8px; }
 #legend span { margin-right: 10px; font-weight: bold; }
 #info { color: #ffc83c; }
@@ -43,6 +44,7 @@ select, button {
     <span class="host">{{HOST}}</span><span class="name">lorachat</span><span>map ({{HOST}})</span>
     <select id="day"></select>
     <button id="fit" type="button">Fit</button>
+    <button id="del" type="button">Delete track</button>
     <span id="legend"></span>
     <span id="gpx"></span>
     <span id="info"></span>
@@ -51,7 +53,7 @@ select, button {
 
 <script>
 'use strict';
-const COLOURS = ['#50ff50', '#ff2828', '#3cb4ff', '#ffc83c', '#ff50ff', '#50ffff', '#ffffff', '#ff8c28'];
+const COLOURS = ['#ff2828', '#50ff50', '#3cb4ff', '#ffc83c', '#ff50ff', '#50ffff', '#ffffff', '#ff8c28'];
 const map = L.map('map', {zoomControl: true});
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
@@ -99,6 +101,7 @@ async function loadDays() {
 async function loadTracks() {
     const r = await fetch('api/positions?day=' + encodeURIComponent(daySel.value));
     const d = await r.json();
+    lastTracks = d.tracks;
     layer.clearLayers();
     const all = [];
     const legend = document.getElementById('legend');
@@ -133,6 +136,24 @@ function fitBounds(all) {
 }
 
 document.getElementById('fit').onclick = () => fitBounds(window._all);
+
+let lastTracks = {};
+document.getElementById('del').onclick = async () => {
+    const day = daySel.value;
+    const list = Object.entries(lastTracks).map(([n, p]) => `  ${n}: ${p.length} points`).join('\n');
+    if (!list) { alert('No track on ' + day + '.'); return; }
+    if (!confirm(`Delete the whole track for ${day}?\n\n${list}\n\n` +
+                 'The position messages of that day are removed from the log and the GPX files are deleted. ' +
+                 'Chat messages stay. This cannot be undone.')) return;
+    const r = await fetch('api/delete_track', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                               body: JSON.stringify({day})});
+    if (!r.ok) { alert('Delete failed: HTTP ' + r.status); return; }
+    const d = await r.json();
+    fitted = false;
+    await loadDays();
+    await loadTracks();
+    document.getElementById('info').textContent = `deleted ${d.positions} points, ${d.gpx_files} GPX file(s)`;
+};
 daySel.onchange = () => { fitted = false; loadTracks(); };
 
 // #lat,lon from a [map] link in the chat
