@@ -1,0 +1,16 @@
+[Unit]
+Description=lorachat service: Heltec V3 LoRa chat logger, GPX tracks, web chat + map
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/lorachat/lorachatd.py
+Environment=PYTHONUNBUFFERED=1
+# Environment=LORACHAT_PORT=/dev/ttyUSB0
+RuntimeDirectory=lorachat
+RuntimeDirectoryPreserve=no
+StateDirectory=lorachat
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

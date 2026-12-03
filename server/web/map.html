@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{HOST}} lorachat map</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: #000; }
+body {
+    color: #fff;
+    font: 14px/1.35 "DejaVu Sans Mono", Consolas, monospace;
+    height: calc(100dvh / var(--pz, 1));
+    display: flex;
+    flex-direction: column;
+}
+#top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 4px 8px;
+    border-bottom: 1px solid #1a3a1a;
+}
+.host { color: #66dd66; font-weight: bold; font-size: 18px; letter-spacing: 1px; }
+.name { color: #ff2828; font-weight: bold; }
+select, button {
+    background: #000; color: #50ff50; border: 1px solid #50ff50;
+    font: inherit; padding: 2px 6px; cursor: pointer;
+}
+#gpx a { color: #ffc83c; margin-right: 8px; }
+#legend span { margin-right: 10px; font-weight: bold; }
+#info { color: #ffc83c; }
+#map { flex: 1; background: #111; }
+.leaflet-popup-content { font: 12px/1.4 "DejaVu Sans Mono", monospace; }
+.nicklabel { background: rgba(0,0,0,.75); color: #fff; border: 1px solid #50ff50; font: bold 12px monospace; padding: 1px 4px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="top">
+    <span class="host">{{HOST}}</span><span class="name">lorachat</span><span>map ({{HOST}})</span>
+    <select id="day"></select>
+    <button id="fit" type="button">Fit</button>
+    <span id="legend"></span>
+    <span id="gpx"></span>
+    <span id="info"></span>
+</div>
+<div id="map"></div>
+
+<script>
+'use strict';
+const COLOURS = ['#50ff50', '#ff2828', '#3cb4ff', '#ffc83c', '#ff50ff', '#50ffff', '#ffffff', '#ff8c28'];
+const map = L.map('map', {zoomControl: true});
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+}).addTo(map);
+map.setView([51.0, 10.0], 6);
+
+const layer = L.layerGroup().addTo(map);
+const daySel = document.getElementById('day');
+let today = null;
+let fitted = false;
+let colourOf = {};
+let hashPoint = null;
+
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function colour(nick) {
+    if (!(nick in colourOf)) colourOf[nick] = COLOURS[Object.keys(colourOf).length % COLOURS.length];
+    return colourOf[nick];
+}
+
+function popup(nick, p) {
+    let s = `<b>${esc(nick)}</b> ${esc(p.time)}<br>${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`;
+    if (p.alt != null) s += `<br>alt ${p.alt} m`;
+    if (p.sats != null) s += `  sats ${p.sats}`;
+    if (p.kmh != null) s += `<br>${p.kmh} km/h`;
+    if (p.rssi != null) s += `<br>${p.rssi} dBm  SNR ${p.snr} dB`;
+    return s;
+}
+
+async function loadDays() {
+    const r = await fetch('api/days');
+    const d = await r.json();
+    today = d.today;
+    const cur = daySel.value;
+    daySel.innerHTML = '';
+    d.days.slice().reverse().forEach(day => {
+        const o = document.createElement('option');
+        o.value = day; o.textContent = day === today ? day + ' (today)' : day;
+        daySel.appendChild(o);
+    });
+    daySel.value = cur && d.days.includes(cur) ? cur : today;
+}
+
+async function loadTracks() {
+    const r = await fetch('api/positions?day=' + encodeURIComponent(daySel.value));
+    const d = await r.json();
+    layer.clearLayers();
+    const all = [];
+    const legend = document.getElementById('legend');
+    legend.innerHTML = '';
+    for (const [nick, pts] of Object.entries(d.tracks)) {
+        const c = colour(nick);
+        const ll = pts.map(p => [p.lat, p.lon]);
+        all.push(...ll);
+        if (ll.length > 1) L.polyline(ll, {color: c, weight: 3, opacity: 0.9}).addTo(layer);
+        pts.forEach((p, i) => {
+            const last = i === pts.length - 1;
+            L.circleMarker([p.lat, p.lon], {
+                radius: last ? 8 : 4, color: c, weight: last ? 3 : 1, fillColor: last ? '#000' : c, fillOpacity: 1
+            }).bindPopup(popup(nick, p)).addTo(layer);
+            if (last) L.marker([p.lat, p.lon], {
+                icon: L.divIcon({className: '', html: `<span class="nicklabel">${esc(nick)} ${esc(p.time.slice(0, 5))}</span>`, iconAnchor: [-10, 10]})
+            }).addTo(layer);
+        });
+        legend.insertAdjacentHTML('beforeend', `<span style="color:${c}">${esc(nick)} (${pts.length})</span>`);
+    }
+    document.getElementById('gpx').innerHTML = d.gpx.map(n => `<a href="gpx/${encodeURIComponent(n)}">${esc(n)}</a>`).join('');
+    document.getElementById('info').textContent = all.length ? '' : 'no positions on this day';
+    if (hashPoint) { map.setView(hashPoint, 16); hashPoint = null; fitted = true; }
+    else if (!fitted && all.length) { fitBounds(all); fitted = true; }
+    window._all = all;
+}
+
+function fitBounds(all) {
+    if (!all || !all.length) return;
+    if (all.length === 1) map.setView(all[0], 16);
+    else map.fitBounds(L.latLngBounds(all).pad(0.15));
+}
+
+document.getElementById('fit').onclick = () => fitBounds(window._all);
+daySel.onchange = () => { fitted = false; loadTracks(); };
+
+// #lat,lon from a [map] link in the chat
+const m = location.hash.match(/^#(-?[\d.]+),(-?[\d.]+)$/);
+if (m) hashPoint = [parseFloat(m[1]), parseFloat(m[2])];
+
+(async () => {
+    await loadDays();
+    await loadTracks();
+    setInterval(async () => {
+        await loadDays();
+        if (daySel.value === today) await loadTracks();
+    }, 15000);
+})();
+</script>
+<script>
+// size control: scale only the top bar; CSS zoom on the page would break Leaflet's mouse handling
+window.PAGEZOOM_APPLY = f => { document.getElementById('top').style.fontSize = (14 * f) + 'px'; };
+</script>
+<script src="/textsize.js"></script>
+</body>
+</html>

@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")"
 if [ "$(id -u)" != 0 ]; then echo "Run as root (sudo ./install.sh)"; exit 1; fi
-command -v picocom >/dev/null || { apt-get update -q; apt-get install -y -q picocom; }
+command -v python3 >/dev/null || { apt-get update -q; apt-get install -y -q python3; }
 install -m 755 lorachat /usr/local/bin/lorachat
 echo "Installed /usr/local/bin/lorachat. Run: lorachat [port]   (default /dev/ttyUSB0)"
 echo "Non-root users need to be in group dialout: usermod -aG dialout USER"

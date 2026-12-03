@@ -56,6 +56,7 @@ uint32_t headerSeenAt = 0;        // millis when a valid header was seen, 0 = no
 float lastRssi = 0, lastSnr = 0;
 bool haveLast = false;
 long clockOffset = -1;           // seconds; -1 = show uptime
+bool machine = false;            // machine side channel on (set by the lorachat service)
 
 struct Msg {
   uint16_t num;
@@ -92,6 +93,33 @@ uint32_t fnv1a(const String &s) {
   uint32_t v = 2166136261UL;
   for (size_t i = 0; i < s.length(); i++) { v ^= (uint8_t)s[i]; v *= 16777619UL; }
   return v;
+}
+
+String hexOf(const uint8_t *p, size_t n) {
+  static const char *hx = "0123456789abcdef";
+  String o; o.reserve(n * 2);
+  for (size_t i = 0; i < n; i++) { o += hx[p[i] >> 4]; o += hx[p[i] & 15]; }
+  return o;
+}
+
+int hexVal(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// Machine side channel for the lorachat service: APC strings (ESC _ ... ESC \),
+// which terminals ignore. Only sent after the service has switched it on
+// (OSC "lc;X=1"), so a plain picocom on the desktop never sees them.
+//   lcx;HI;nick;power;dutyUsedMs;rx;tx;bad;uptime   state
+//   lcx;RX;rssi;snr;hexframe                         frame received
+//   lcx;TX;airMs;hexframe                            frame sent
+//   lcx;BAD;CRC|HDR|LOST;rssi;len                    damaged / lost frame
+//   lcx;ST;hextext                                   status bar text
+void apc(const String &body) {
+  if (!machine) return;
+  Serial.print("\e_lcx;"); Serial.print(body); Serial.print("\e\\");
 }
 
 bool printable(const String &s) {
@@ -154,10 +182,12 @@ Msg *findId(uint32_t id) {
 
 // ---------------------------------------------------------------- terminal
 
-#define GREEN  "\e[0;32;40m"
-#define BRIGHT "\e[0;1;32;40m"
-#define DIM    "\e[0;2;32;40m"
-#define REV    "\e[0;7;32m"
+// 24-bit colours, so the terminal theme can't turn "black" into grey.
+// Background is pure black everywhere.
+#define GREEN  "\e[0;1;38;2;80;255;80;48;2;0;0;0m"     // own messages, typing line
+#define BRIGHT "\e[0;1;38;2;255;255;255;48;2;0;0;0m"   // received messages
+#define DIM    "\e[0;38;2;255;200;60;48;2;0;0;0m"      // info, RSSI, divider (amber)
+#define REV    "\e[0;1;38;2;0;0;0;48;2;80;255;80m"     // title + status bars
 
 int regionTop()    { return 2; }
 int regionBottom() { return rows - 5; }
@@ -265,8 +295,9 @@ void drawInput() {
 
 void drawTitle() {
   at(1, 1);
-  String t = " LoRa simple chat  -  Heltec V3 <-> CardputerZero M5 LoRa  -  nick: " + nick;
-  Serial.print(REV); Serial.print(pad(t, cols)); Serial.print(GREEN);
+  Serial.print("\e[0;1;38;2;255;40;40;48;2;0;0;0m lorachat ");   // project name, bright red on black
+  String t = " LoRa simple chat  -  nick: " + nick;
+  Serial.print(REV); Serial.print(pad(t, cols - 10)); Serial.print(GREEN);
 }
 
 void appendLines(String *ls, int n) {
@@ -341,6 +372,11 @@ void addMsg(const Msg &src) {
   if (m.kind != 2) drawOled();
 }
 
+void hello() {
+  apc("HI;" + nick + ";" + String(txPower) + ";" + String(dutyUsedMs()) + ";" + String(rxCount) + ";" +
+      String(txCount) + ";" + String(crcCount + lostCount + hdrErrCount) + ";" + String(millis() / 1000));
+}
+
 void info(const String &s) {
   Msg m; m.kind = 2; m.text = s; m.hasReply = false; m.t = millis() / 1000;
   addMsg(m);
@@ -348,6 +384,7 @@ void info(const String &s) {
 
 void setStatus(const String &s) {
   status = s;
+  apc("ST;" + hexOf((const uint8_t *)s.c_str(), s.length()));
   if (screenReady) { drawStatus(); placeCursor(); }
 }
 
@@ -374,6 +411,7 @@ void pollRadio() {
   uint16_t irq = radio.getIrqStatus();
   if (irq & RADIOLIB_SX126X_IRQ_HEADER_ERR) {
     hdrErrCount++;
+    apc("BAD;HDR;;0");
     info("Header error (frame heard, header damaged)");
     startRx();
     return;
@@ -382,6 +420,7 @@ void pollRadio() {
     if (!headerSeenAt) headerSeenAt = millis() | 1;
     else if (millis() - headerSeenAt > 6000) {   // longest SF12 frame is ~5 s
       lostCount++;
+      apc("BAD;LOST;;0");
       info("Lost frame: header received, packet never completed");
       startRx();
     }
@@ -398,11 +437,13 @@ void handleRx() {
   startRx();
   if (st == RADIOLIB_ERR_CRC_MISMATCH) {
     crcCount++;
+    apc("BAD;CRC;" + String(rssi, 0) + ";" + String(len));
     info("CRC error, " + String(len) + " bytes, " + String(rssi, 0) + " dBm");
     return;
   }
   if (st != RADIOLIB_ERR_NONE || len == 0) return;
   rxCount++; lastRssi = rssi; lastSnr = snr; haveLast = true;
+  apc("RX;" + String(rssi, 1) + ";" + String(snr, 2) + ";" + hexOf(buf, len));
 
   Msg m; m.kind = 0; m.rssi = rssi; m.snr = snr; m.t = millis() / 1000; m.hasReply = false; m.replyId = 0;
   uint8_t marker = buf[0];
@@ -433,20 +474,28 @@ void handleRx() {
   addMsg(m);
 }
 
-void sendText(const String &text, Msg *replyTo) {
-  size_t lim = replyTo ? MAX_REPLY_MSG : MAX_MSG;
+void sendText(const String &text, Msg *replyTo, bool fromKeyboard = true);
+void sendRaw(const String &text, bool hasReply, uint32_t replyId, bool fromKeyboard);
+
+void sendText(const String &text, Msg *replyTo, bool fromKeyboard) {
+  sendRaw(text, replyTo != nullptr, replyTo ? fnv1a(replyTo->text) : 0, fromKeyboard);
+}
+
+void sendRaw(const String &text, bool hasReply, uint32_t replyId, bool fromKeyboard) {
+  size_t lim = hasReply ? MAX_REPLY_MSG : MAX_MSG;
+  if (!printable(text)) { setStatus("Only printable ASCII can be sent"); return; }
   if (text.length() == 0) return;
   if (text.length() > lim) { setStatus("Too long: " + String(text.length()) + "/" + String(lim)); return; }
-  if (text.length() + nick.length() + 1 + (replyTo ? REPLY_REF : 0) > RADIO_PAYLOAD) {
+  if (text.length() + nick.length() + 1 + (hasReply ? REPLY_REF : 0) > RADIO_PAYLOAD) {
     setStatus("Too long with this nickname"); return;
   }
   uint8_t buf[RADIO_PAYLOAD];
   size_t n = 0;
   buf[n++] = 0x80 | nick.length();
   for (size_t i = 0; i < nick.length(); i++) buf[n++] = nick[i];
-  if (replyTo) {
+  if (hasReply) {
     const char *hx = "0123456789ABCDEF";
-    uint32_t id = fnv1a(replyTo->text);
+    uint32_t id = replyId;
     buf[n++] = 0x1D;
     for (int s = 28; s >= 0; s -= 4) buf[n++] = hx[(id >> s) & 0xF];
   }
@@ -471,10 +520,12 @@ void sendText(const String &text, Msg *replyTo) {
   txlog[txlogPos] = {t0, dt};
   txlogPos = (txlogPos + 1) % TXLOG;
   txCount++;
+  apc("TX;" + String(dt) + ";" + hexOf(buf, n));
   Msg m; m.kind = 1; m.nick = nick; m.text = text; m.t = t0 / 1000;
-  m.hasReply = replyTo != nullptr; m.replyId = replyTo ? fnv1a(replyTo->text) : 0;
-  input = "";
+  m.hasReply = hasReply; m.replyId = replyId;
+  if (fromKeyboard) input = "";
   status = "Sent, " + String(dt / 1000.0, 1) + " s on air";
+  apc("ST;" + hexOf((const uint8_t *)status.c_str(), status.length()));
   addMsg(m);
 }
 
@@ -487,6 +538,7 @@ void help() {
   info("/power DBM  TX power -9..22, now: " + String(txPower) + " dBm");
   info("/time HH:MM set clock (lorachat sets it from the computer)    /clear  clear messages");
   info("Ctrl+L redraw (also after resizing)    Ctrl+U clear input line");
+  info("/exit       leave lorachat (in plain picocom: Ctrl+A then Ctrl+X)");
 }
 
 void command(String line) {
@@ -499,7 +551,7 @@ void command(String line) {
     if (arg.length() < 1 || arg.length() > MAX_NICK || !printable(arg)) { setStatus("Nickname: 1-10 printable ASCII"); return; }
     nick = arg; prefs.putString("nick", nick);
     if (screenReady) drawTitle();
-    info("Nickname is now " + nick); setStatus(""); drawOled();
+    info("Nickname is now " + nick); setStatus(""); drawOled(); hello();
   }
   else if (cmd == "/power") {
     int p = arg.toInt();
@@ -507,12 +559,22 @@ void command(String line) {
     if (radio.setOutputPower(p) != RADIOLIB_ERR_NONE) { setStatus("setOutputPower failed"); return; }
     txPower = p; prefs.putInt("power", p);
     startRx();
-    info("TX power " + String(p) + " dBm (current limit " + String(radio.getCurrentLimit(), 0) + " mA)"); setStatus("");
+    info("TX power " + String(p) + " dBm (current limit " + String(radio.getCurrentLimit(), 0) + " mA)"); setStatus(""); hello();
   }
   else if (cmd == "/time") {
     int c = arg.indexOf(':');
     if (c < 1) { setStatus("Use /time HH:MM"); return; }
     setClock(arg.substring(0, c).toInt() % 24, arg.substring(c + 1).toInt() % 60, 0, false); setStatus("");
+  }
+  else if (cmd == "/exit" || cmd == "/quit") {
+    // The lorachat terminal program quits on the EXIT message; picocom can't be
+    // told to quit, so leave a clean screen and a hint.
+    screenReady = false;
+    status = "";
+    Serial.print("\e[r\e[0m\e[2J\e[H");
+    Serial.print("\e_lcx;EXIT\e\\");
+    Serial.print("Left lorachat. In plain picocom press Ctrl+A then Ctrl+X.\r\n");
+    return;
   }
   else if (cmd == "/clear") {
     histLen = 0; histHead = 0;
@@ -544,6 +606,30 @@ void setClock(int h, int m, int sec, bool fromPc) {
 
 void oscCommand(const String &s) {
   int h, m, sec;
+  if (s == "lc;X=1") { machine = true; hello(); return; }
+  if (s == "lc;X=0") { machine = false; return; }
+  if (s == "lc;Q") { hello(); return; }
+  if (s.startsWith("lc;S=")) {               // lc;S=<8 hex reply id or ->;<hex text>  (from the service)
+    int semi = s.indexOf(';', 5);
+    if (semi < 0) return;
+    String rid = s.substring(5, semi), hx = s.substring(semi + 1);
+    bool hasReply = rid != "-";
+    uint32_t id = 0;
+    if (hasReply) {
+      if (rid.length() != 8) { setStatus("Bad reply id"); return; }
+      for (int i = 0; i < 8; i++) { int v = hexVal(rid[i]); if (v < 0) { setStatus("Bad reply id"); return; } id = (id << 4) | v; }
+    }
+    if (hx.length() % 2) { setStatus("Bad text"); return; }
+    String text;
+    for (size_t i = 0; i + 1 < hx.length(); i += 2) {
+      int a = hexVal(hx[i]), b = hexVal(hx[i + 1]);
+      if (a < 0 || b < 0) { setStatus("Bad text"); return; }
+      text += (char)(a * 16 + b);
+    }
+    sendRaw(text, hasReply, id, false);
+    if (screenReady) drawInput();
+    return;
+  }
   if (s.startsWith("lc;T=") && sscanf(s.c_str() + 5, "%d:%d:%d", &h, &m, &sec) == 3 &&
       h >= 0 && h < 24 && m >= 0 && m < 60 && sec >= 0 && sec < 60)
     setClock(h, m, sec, true);
@@ -555,7 +641,7 @@ void handleChar(char c) {
     if (c == 0x07 || (escState == 4 && c == '\\')) { escState = 0; oscCommand(escBuf); return; }
     if (c == 0x1B) { escState = 4; return; }
     escState = 3;
-    if (escBuf.length() < 40) escBuf += c;
+    if (escBuf.length() < 300) escBuf += c;
     return;
   }
   if (escState == 2) {
@@ -633,6 +719,8 @@ void loop() {
   if (rxFlag) handleRx();
   else pollRadio();
   while (Serial.available()) handleChar((char)Serial.read());
+  static uint32_t lastHello = 0;
+  if (machine && millis() - lastHello > 10000) { lastHello = millis(); hello(); }
   static uint32_t lastDiv = 0;
   if (screenReady && millis() - lastDiv > 10000) {   // keep the duty figure fresh
     lastDiv = millis();
