@@ -1,20 +1,44 @@
 # lorachat
 
-An open LoRa group chat, with GPS positions, that works with the built-in
-**"LoRa" app on the M5Stack CardputerZero** (Cap LoRa-1262).
+Simple public chat over LoRa, compatible with the built-in **"LoRa" app on
+the M5Stack CardputerZero** (Cap LoRa-1262, EU_868 settings).
+
+**This repository contains three different versions of the chat.** All three
+use exactly the same on-air format, so they talk to each other and to the
+stock M5 LoRa app:
+
+1. **CardputerZero with the GNSS/LoRa Cap: [lorachat GPS](#6-lorachat-gps-cardputerzero-app).**
+   A launcher app for the CardputerZero. Chat, plus GPS positioning:
+   smart position beacons (only when it has a fix), a GPS status icon with
+   the satellite count, and a daily GPX log of its own track and of the
+   positions it hears.
+2. **Heltec WiFi LoRa 32 V3: [Heltec firmware](#3-heltec-v3-firmware).**
+   Firmware you flash to the Heltec. The whole chat runs inside the board:
+   plug it into any computer over USB and chat from a plain serial terminal
+   such as `picocom`. No GPS is possible with this version. The optional
+   [lorachat terminal client](#4-lorachat-terminal-client) is only a small
+   launcher for it that sets the Heltec clock and quits cleanly.
+3. **Debian-based machine: [lorachatd service](#5-lorachatd-service-web-chat-map-logs).**
+   An always-on service for a Debian machine or container, with a Heltec V3
+   (running the firmware above) attached by USB as its radio. Besides the
+   simple chat, in a web browser, it decodes the GPS position beacons and
+   plots them as tracks on a map. The map page uses OpenStreetMap tiles, and
+   the positions, logs and daily GPX files are stored on the machine itself.
 
 The M5 app is a plain public chat: no connection, handshake, addressing or
 encryption. Every message is a broadcast that anyone on the same settings can
-read. lorachat adds four parts that use exactly the same on-air format:
+read.
 
-| Part | Runs on | What it is |
+| Version | Runs on | GPS |
 |---|---|---|
-| [Heltec firmware](#3-heltec-v3-firmware) | Heltec WiFi LoRa 32 V3 | A complete chat terminal inside the Heltec: plug it into any computer and chat from a serial terminal |
-| [lorachat terminal](#4-lorachat-terminal-client) | any Linux computer | Small launcher for the Heltec's terminal screen: sets the Heltec clock, quits cleanly |
-| [lorachatd service](#5-lorachatd-service-web-chat-map-logs) | Debian machine or container with a Heltec | Always-on logger with a browser chat, a live map of GPS tracks and daily GPX files |
-| [lorachat GPS](#6-lorachat-gps-cardputerzero-app) | CardputerZero + Cap LoRa-1262 | Launcher app: the same chat plus smart GPS position beacons and a daily GPX log |
+| [lorachat GPS](#6-lorachat-gps-cardputerzero-app) | CardputerZero + Cap LoRa-1262 (GNSS + LoRa) | sends position beacons, logs GPX |
+| [Heltec firmware](#3-heltec-v3-firmware) (+ [lorachat terminal](#4-lorachat-terminal-client)) | Heltec V3 + any computer with a serial terminal | none |
+| [lorachatd service](#5-lorachatd-service-web-chat-map-logs) | Debian machine or container + Heltec V3 | decodes beacons, map, GPX |
 
-All of them can talk to the stock M5 LoRa app and to each other.
+> **Disclaimer:** use this repository entirely at your own risk. The author
+> cannot be held responsible for any damage, including a bricked Heltec,
+> CardputerZero or Cap, lost data or settings, or misuse of the radio. See
+> [Disclaimer](#11-disclaimer).
 
 ```
 Heltec terminal (picocom / lorachat)
@@ -44,6 +68,7 @@ Heltec terminal (picocom / lorachat)
 8. [Notes and quirks](#8-notes-and-quirks)
 9. [Repository layout](#9-repository-layout)
 10. [Licence](#10-licence)
+11. [Disclaimer](#11-disclaimer)
 
 ---
 
@@ -406,3 +431,22 @@ no source from it is included. The Cardputer keyboard's Sym-layer table comes
 from the MIT-licensed [cz-desk-mode](https://github.com/InstantComet/cz-desk-mode).
 Libraries needed to build the firmware are installed separately under their
 own licences. Details in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## 11. Disclaimer
+
+This software and documentation are provided "as is", without warranty of any
+kind (see also the MIT License). You use, build, flash and install anything
+from this repository entirely at your own risk.
+
+The author cannot be held responsible for any damage or loss caused by using
+it, including but not limited to:
+
+- a Heltec board, CardputerZero, Cap LoRa-1262 or any other device that is
+  bricked, damaged or stops working, for example after flashing firmware or
+  erasing flash;
+- lost data, settings, nicknames or logs;
+- damage from transmitting without a suitable antenna connected;
+- breaking local radio rules. You are responsible for using frequencies,
+  transmit power and duty cycle that are legal where you are.
+
+If you are not sure what a step does, don't run it.
