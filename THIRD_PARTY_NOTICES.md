@@ -35,6 +35,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Keyboard Sym-layer table: cz-desk-mode
+
+The `SYM_CHAR` table in `cardputer/lorachat_gps.py` (key codes sent by the
+CardputerZero keyboard's Sym layer, mapped to characters) was derived from
+<https://github.com/InstantComet/cz-desk-mode> (MIT License, InstantComet).
+The keyboard code itself was written for the author's cardzero project
+(MIT, same author as this project).
+
+## Cardputer hardware details
+
+The Cap's power-on sequence (`ext_5v_out`, then the PI4IOE5V6408 antenna
+switch) and the GPS port settings were learned by reading the MIT-licensed
+M5 apps <https://github.com/CardputerZero/Cap-LoRa-1262> and
+Cap-LoRa-1262-GPS. No source from them is included.
+
 ## Not included, installed separately
 
 These are needed to build the firmware and are covered by their own licences:
@@ -49,3 +64,15 @@ These are needed to build the firmware and are covered by their own licences:
 
 The `lorachat` launcher uses `picocom` (GPL-2.0), installed from the
 distribution's package archive.
+
+The service and the Cardputer app use these packages from the distribution
+(not included): pyserial (BSD-3-Clause), aiohttp (Apache-2.0), Pillow
+(MIT-CMU), NumPy (BSD-3-Clause), python-evdev (BSD-3-Clause), spidev (MIT),
+libgpiod Python bindings (LGPL-2.1+), smbus (GPL-2.0, from i2c-tools).
+
+The map page loads Leaflet 1.9.4 (BSD-2-Clause) from cdnjs in the browser and
+shows map tiles from OpenStreetMap (data (c) OpenStreetMap contributors,
+ODbL; attribution shown on the map). Neither is included.
+
+`server/web/textsize.js` comes from the author's pi-mesh-node-full project
+(MIT, same author).
