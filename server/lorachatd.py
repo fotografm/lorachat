@@ -500,6 +500,42 @@ class Service:
             gpx = sorted(n for n in os.listdir(gdir) if n.startswith(day) and n.endswith(".gpx"))
         return web.json_response({"day": day, "tracks": tracks, "gpx": gpx})
 
+    async def api_delete_track(self, request):
+        """Delete one day's tracks: every position message of that day leaves the
+        log (chat messages stay) and the day's GPX files are removed. JSON POST
+        only, so a plain cross-site form can't trigger it."""
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType()
+        body = await request.json()
+        day = str(body.get("day", ""))
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            raise web.HTTPBadRequest()
+        removed = 0
+        path = log_path(day)
+        if os.path.isfile(path):
+            keep = []
+            with open(path) as f:
+                for line in f:
+                    try:
+                        if json.loads(line).get("pos"):
+                            removed += 1
+                            continue
+                    except ValueError:
+                        pass
+                    keep.append(line)
+            with open(path + ".tmp", "w") as f:
+                f.writelines(keep)
+            os.replace(path + ".tmp", path)
+        gdir = os.path.join(DATA, "gpx")
+        files = 0
+        if os.path.isdir(gdir):
+            for n in os.listdir(gdir):
+                if n.startswith(day + "_") and n.endswith(".gpx"):
+                    os.remove(os.path.join(gdir, n))
+                    files += 1
+        log.info("deleted track %s: %d positions, %d GPX files", day, removed, files)
+        return web.json_response({"day": day, "positions": removed, "gpx_files": files})
+
     async def gpx_file(self, request):
         name = request.match_info["name"]
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}_[A-Za-z0-9_-]+\.gpx", name):
@@ -547,6 +583,7 @@ async def main():
     mapapp.router.add_get("/api/days", svc.api_days)
     mapapp.router.add_get("/api/positions", svc.api_positions)
     mapapp.router.add_get("/gpx/{name}", svc.gpx_file)
+    mapapp.router.add_post("/api/delete_track", svc.api_delete_track)
     mapapp.router.add_get("/textsize.js", textsize)
 
     for app, port in ((landing, LANDING_PORT), (chat, CHAT_PORT), (mapapp, MAP_PORT)):
