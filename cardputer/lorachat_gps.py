@@ -18,7 +18,7 @@ Keys
   type + Enter     send a message (max 116 characters)
   Tab              send a position beacon now
   Fn+F / Fn+X      scroll the messages up / down
-  Esc twice        quit (radio to sleep)
+  Esc twice        quit (radio to sleep, GPS stays powered)
 Commands (type them, then Enter)
   /nick NAME       nickname (shared with M5's LoRa app)
   /power DBM       TX power -9..22 (default 22, as M5's app)
@@ -1059,7 +1059,9 @@ class App:
         if self.radio:
             self.radio.close()
             self.radio = None
-            cap_power_restore(self.cap_prev)
+            # The cap's 5 V stays ON on purpose: the GPS keeps tracking and keeps its
+            # satellite data, so the next start has a fix at once (costs ~52 mA).
+            # The SX1262 itself is asleep. Other apps (M5 LoRa/GPS) may still switch it off.
         try:
             self.fb.seek(0)
             self.fb.write(b"\x00" * (W * H * 2))

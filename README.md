@@ -301,7 +301,7 @@ Enter send  Tab pos now  Fn+F/X scroll  /help  Esc x2 quit
 | text + Enter | send (max 116 characters) |
 | Tab | send a position beacon now (needs a fix) |
 | Fn+F / Fn+X | scroll up / down |
-| Esc twice | quit (radio to sleep) |
+| Esc twice | quit (radio to sleep, GPS stays powered) |
 | `/nick NAME` | nickname, shared with the M5 LoRa app (`~/.config/Cap-LoRa-1262/nickname`) |
 | `/power DBM` | TX power -9..22 dBm (default 22, as the M5 app) |
 | `/beacon on` / `/beacon off` | automatic position beacons |
@@ -345,7 +345,9 @@ and says "radio was reset - set up again" instead of failing every send.
 - Measured on the battery gauge (bq27220, 1750 mAh): the Cap with the GPS on
   costs about **52 mA**, roughly 12 % of runtime (about 4 h 15 min without
   it, 3 h 45 min with it; app open, Wi-Fi on).
-- On quit, lorachat GPS puts the 5 V back the way it found it.
+- **On quit, lorachat GPS leaves the 5 V on**: the GPS keeps tracking, so the
+  next start has a fix at once. This costs the ~52 mA above until the M5 LoRa
+  or GPS app, LXMF Chat, a reboot or the power slider switches it off.
 
 ## 7. Position messages
 
