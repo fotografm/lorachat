@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>{{HOST}} lorachat</title>
+<style>
+:root {
+    --bg: #000;
+    --white: #fff;
+    --green: #50ff50;
+    --amber: #ffc83c;
+    --red: #ff2828;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: var(--bg); }
+body {
+    color: var(--white);
+    font: 15px/1.35 "DejaVu Sans Mono", Consolas, "Courier New", monospace;
+    height: calc(100dvh / var(--pz, 1));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+.bar {
+    background: var(--green);
+    color: #000;
+    font-weight: bold;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 1px 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+}
+#title { padding: 0; background: var(--bg); }
+#title .host { color: #66dd66; font-weight: bold; font-size: 18px; letter-spacing: 1px; padding: 0 6px; }
+#title .name { color: var(--red); font-weight: bold; padding: 0 6px 0 0; }
+#title .rest { background: var(--green); color: #000; flex: 1; padding: 1px 6px; overflow: hidden; text-overflow: ellipsis; }
+
+#log {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 6px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    -webkit-overflow-scrolling: touch;
+}
+.msg { cursor: pointer; padding: 1px 0; }
+.msg:hover { background: #0c1a0c; }
+.msg.sel { background: #12301a; }
+.rx  { color: var(--white); font-weight: bold; }
+.tx  { color: var(--green); font-weight: bold; }
+.sub { color: var(--amber); font-weight: normal; padding-left: 5ch; }
+.info { color: var(--amber); }
+.day { color: var(--amber); text-align: center; margin: 6px 0; }
+.pos a { color: var(--amber); text-decoration: underline; }
+
+#divider {
+    color: var(--amber);
+    white-space: nowrap;
+    overflow: hidden;
+    padding: 0 6px;
+    flex: none;
+}
+#inputrow {
+    display: flex;
+    align-items: center;
+    padding: 2px 6px;
+    gap: 6px;
+    flex: none;
+}
+#prompt { color: var(--white); font-weight: bold; }
+#text {
+    flex: 1;
+    min-width: 0;
+    background: var(--bg);
+    color: var(--white);
+    border: none;
+    outline: none;
+    font: inherit;
+    font-weight: bold;
+    caret-color: var(--green);
+    padding: 4px 0;
+}
+#send {
+    background: var(--bg);
+    color: var(--green);
+    border: 1px solid var(--green);
+    font: inherit;
+    font-weight: bold;
+    padding: 2px 10px;
+    cursor: pointer;
+}
+#send:disabled { color: #2a6a2a; border-color: #2a6a2a; cursor: default; }
+#status .left { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+#status .x { cursor: pointer; padding: 0 4px; }
+</style>
+</head>
+<body>
+
+<div id="title" class="bar">
+    <span class="host">{{HOST}}</span><span class="name">lorachat</span><span class="rest" id="titletext">LoRa simple chat ({{HOST}})</span>
+</div>
+
+<div id="log"></div>
+
+<div id="divider">--</div>
+<div id="inputrow">
+    <span id="prompt">&gt;</span>
+    <input id="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="116" placeholder="type a message">
+    <button id="send" type="button">Send</button>
+</div>
+<div id="status" class="bar"><span class="left" id="stleft">connecting&#8230;</span><span class="x" id="stx" hidden>&#x2715;</span><span id="stcount">0/116</span></div>
+
+<script>
+'use strict';
+const h = window.location.hostname;
+const logEl = document.getElementById('log');
+const textEl = document.getElementById('text');
+const sendEl = document.getElementById('send');
+const stLeft = document.getElementById('stleft');
+const stX = document.getElementById('stx');
+const stCount = document.getElementById('stcount');
+const MAP = `http://${h}:{{MAP_PORT}}/`;
+
+let ws = null;
+let state = {};
+let num = 0;                 // message numbers on this page
+let byId = {};               // reply id -> {num, nick, text}
+let replyTo = null;          // {id, num, nick, text}
+let lastDay = null;
+let statusText = '';
+let statusTimer = null;
+
+function esc(s) {
+    return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+function atBottom() { return logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40; }
+
+function add(html, cls, ev) {
+    const stick = atBottom();
+    const d = document.createElement('div');
+    d.className = cls;
+    d.innerHTML = html;
+    if (ev && ev.id) {
+        d.onclick = () => setReply(ev.id);
+        d.dataset.id = ev.id;
+    }
+    logEl.appendChild(d);
+    while (logEl.childElementCount > 2000) logEl.removeChild(logEl.firstChild);
+    if (stick) logEl.scrollTop = logEl.scrollHeight;
+}
+
+function showEvent(ev) {
+    if (ev.date !== lastDay) {
+        lastDay = ev.date;
+        add(`&#9472;&#9472; ${esc(ev.date)} &#9472;&#9472;`, 'day');
+    }
+    if (ev.kind === 'bad') {
+        const what = {CRC: 'CRC error, frame corrupted', HDR: 'Header error, frame heard but header damaged',
+                      LOST: 'Lost frame, header received but packet never completed'}[ev.what] || ev.what;
+        add(`    ${esc(ev.time)} ${what}${ev.rssi != null ? ', ' + ev.rssi + ' dBm' : ''}`, 'info');
+        return;
+    }
+    num += 1;
+    const n = num;
+    if (ev.id) byId[ev.id] = {num: n, nick: ev.nick, text: ev.text};
+    const nb = ('#' + n).padEnd(5);
+    const who = ev.kind === 'tx' ? `[${esc(ev.nick)}]` : `&lt;${esc(ev.nick)}&gt;`;
+    let html = `${nb}${esc(ev.time)} ${who} ${esc(ev.text)}`;
+    if (ev.pos) html += ` <span class="pos"><a href="${MAP}#${ev.pos.lat},${ev.pos.lon}" target="_blank" onclick="event.stopPropagation()">[map]</a></span>`;
+    if (ev.reply) {
+        const r = byId[ev.reply] || ev.reply_to;
+        const rt = r ? (r.num ? `#${r.num} ` : '') + `${r.nick}: ${r.text}` : `?${ev.reply}`;
+        html += `<div class="sub">re ${esc(rt)}</div>`;
+    }
+    if (ev.kind === 'rx') html += `<div class="sub">${ev.rssi} dBm  SNR ${ev.snr} dB</div>`;
+    else if (ev.air_ms) html += `<div class="sub">sent, ${(ev.air_ms / 1000).toFixed(1)} s on air</div>`;
+    add(html, 'msg ' + ev.kind, ev);
+}
+
+function drawDivider() {
+    const s = state;
+    let t = `-- 869.525 SF12/125k ${s.power != null ? s.power + 'dBm' : '?'} -- duty ${((s.duty_ms || 0) / 36000).toFixed(1)}% `;
+    t += `-- rx ${s.rx || 0} tx ${s.tx || 0} bad ${s.bad || 0} `;
+    if (!s.link) t += '-- HELTEC NOT CONNECTED ';
+    document.getElementById('divider').textContent = t + '-'.repeat(200);
+    document.getElementById('titletext').textContent = `LoRa simple chat  -  nick: ${s.nick || '?'} (${'{{HOST}}'})`;
+}
+
+function limit() { return replyTo ? 107 : 116; }
+
+function drawStatus() {
+    let left = statusText;
+    if (!left && replyTo) left = `Reply to #${replyTo.num} ${replyTo.nick}: ${replyTo.text}`;
+    if (!left) left = 'Enter=send   tap a message to reply';
+    stLeft.textContent = left;
+    stX.hidden = !replyTo;
+    stCount.textContent = `${textEl.value.length}/${limit()}`;
+    textEl.maxLength = limit();
+}
+
+function setStatus(t, ms) {
+    statusText = t;
+    clearTimeout(statusTimer);
+    if (ms) statusTimer = setTimeout(() => { statusText = ''; drawStatus(); }, ms);
+    drawStatus();
+}
+
+function setReply(id) {
+    const r = byId[id];
+    if (!r) return;
+    replyTo = {id, ...r};
+    document.querySelectorAll('.msg.sel').forEach(e => e.classList.remove('sel'));
+    document.querySelectorAll(`.msg[data-id="${id}"]`).forEach(e => e.classList.add('sel'));
+    statusText = '';
+    drawStatus();
+    textEl.focus();
+}
+function clearReply() {
+    replyTo = null;
+    document.querySelectorAll('.msg.sel').forEach(e => e.classList.remove('sel'));
+    drawStatus();
+}
+stX.onclick = clearReply;
+
+function send() {
+    const t = textEl.value.trim();
+    if (!t || !ws || ws.readyState !== 1) return;
+    if (!/^[\x20-\x7e]*$/.test(t)) { setStatus('Only plain ASCII characters can be sent (no umlauts or emoji)', 6000); return; }
+    ws.send(JSON.stringify({type: 'send', text: t, reply: replyTo ? replyTo.id : null}));
+    sendEl.disabled = true;
+    setStatus('Sending…');
+    pendingText = t;
+}
+let pendingText = null;
+sendEl.onclick = send;
+textEl.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); send(); }
+    if (e.key === 'Escape') clearReply();
+});
+textEl.addEventListener('input', drawStatus);
+
+function connect() {
+    ws = new WebSocket(`ws://${h}:{{CHAT_PORT}}/ws`);
+    ws.onopen = () => setStatus('', 0);
+    ws.onmessage = e => {
+        const m = JSON.parse(e.data);
+        if (m.type === 'hello') {
+            logEl.innerHTML = ''; num = 0; byId = {}; lastDay = null;
+            state = m.state;
+            m.history.forEach(showEvent);
+            logEl.scrollTop = logEl.scrollHeight;
+            drawDivider();
+            sendEl.disabled = false;
+        } else if (m.type === 'event') {
+            showEvent(m.event);
+            if (m.event.kind === 'tx' && pendingText && m.event.text === pendingText) {
+                textEl.value = ''; pendingText = null; sendEl.disabled = false; clearReply();
+            }
+        } else if (m.type === 'state') {
+            state = m.state; drawDivider();
+        } else if (m.type === 'status') {
+            const t = m.text || '';
+            if (pendingText && !/^Sending/.test(t) && !/^Sent/.test(t)) { pendingText = null; sendEl.disabled = false; }
+            setStatus(t, /^Sending/.test(t) ? 0 : 8000);
+        }
+    };
+    ws.onclose = () => {
+        sendEl.disabled = true;
+        setStatus('Service not reachable, retrying…');
+        setTimeout(connect, 3000);
+    };
+}
+drawStatus();
+connect();
+</script>
+<script src="/textsize.js"></script>
+</body>
+</html>

@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{HOST}} lorachat</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    background: #0a0a10;
+    color: #ddd;
+    font-family: monospace;
+    min-height: calc(100vh / var(--pz, 1));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px 16px;
+    gap: 20px;
+}
+#title {
+    font-size: 11px;
+    letter-spacing: 6px;
+    text-transform: uppercase;
+    color: #999;
+    align-self: stretch;
+    text-align: center;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #1a1a2a;
+}
+#title .host { font-size: 22px; letter-spacing: 2px; }
+.host { color:#66dd66; font-weight:bold; font-size:18px; letter-spacing:1px; text-transform:none; vertical-align:middle; }
+.red { color: #ff3c3c; font-weight: bold; font-size: 22px; letter-spacing: 2px; text-transform: none; vertical-align: middle; }
+
+#clock { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+#clock-time { font-size: 36px; letter-spacing: 4px; color: #3a8a3a; }
+#clock-date { font-size: 11px; letter-spacing: 3px; color: #ccc; text-transform: uppercase; }
+
+#main-btn-row { display: flex; gap: 14px; width: 100%; max-width: 520px; }
+#btn-chat, #btn-map {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 26px 16px;
+    border-radius: 8px;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background 0.15s, border-color 0.15s;
+}
+#btn-chat { background: #0d0d22; border: 2px solid #2a2a5a; }
+#btn-chat:hover { background: #111133; border-color: #4a4a9a; }
+#btn-map { background: #0a1a12; border: 2px solid #1a3a2a; }
+#btn-map:hover { background: #0d2218; border-color: #2a6a4a; }
+.btn-icon { font-size: 30px; }
+.btn-label { font-size: 13px; letter-spacing: 2px; text-transform: uppercase; color: #8888cc; }
+#btn-map .btn-label { color: #4aaa7a; }
+.btn-sub { font-size: 10px; letter-spacing: 1px; color: #666; text-transform: uppercase; }
+
+#info {
+    width: 100%;
+    max-width: 520px;
+    background: #111122;
+    border: 1px solid #222233;
+    border-radius: 4px;
+    padding: 10px 12px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: #ccc;
+}
+#info b { color: #66dd66; font-weight: normal; }
+#info .k { color: #8888cc; }
+#info code { color: #ffc83c; }
+</style>
+</head>
+<body>
+
+<div id="title"><span class="host">{{HOST}}</span> &nbsp;<span class="red">lorachat</span> &nbsp;LoRa simple chat ({{HOST}})</div>
+
+<div id="clock">
+    <div id="clock-time">00:00:00</div>
+    <div id="clock-date">&#8212;</div>
+</div>
+
+<div id="main-btn-row">
+    <a id="btn-chat" href="#" target="_blank">
+        <span class="btn-icon">&#x1F4AC;</span>
+        <span class="btn-label">Chat</span>
+        <span class="btn-sub">Open channel &middot; Port {{CHAT_PORT}}</span>
+    </a>
+    <a id="btn-map" href="#" target="_blank">
+        <span class="btn-icon">&#x1F5FA;&#xFE0F;</span>
+        <span class="btn-label">Map</span>
+        <span class="btn-sub">GPS tracks &middot; Port {{MAP_PORT}}</span>
+    </a>
+</div>
+
+<div id="info">
+    <div><span class="k">Radio</span> &nbsp;869.525 MHz &middot; SF12 &middot; 125 kHz &middot; sync 0x34 &middot; M5 LoRa app format</div>
+    <div><span class="k">Heltec</span> &nbsp;<b id="st-link">&#8230;</b></div>
+    <div><span class="k">Counts</span> &nbsp;<span id="st-counts">&#8230;</span></div>
+    <div><span class="k">Terminal</span> &nbsp;<code>ssh root@<span id="st-ip"></span></code> then <code>lorachat</code></div>
+</div>
+
+<script>
+'use strict';
+const h = window.location.hostname;
+document.getElementById('btn-chat').href = `http://${h}:{{CHAT_PORT}}`;
+document.getElementById('btn-map').href  = `http://${h}:{{MAP_PORT}}`;
+document.getElementById('st-ip').textContent = h;
+
+const DAYS   = ['SUN','MON','TUE','WED','THU','FRI','SAT'];
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+function pad(n) { return String(n).padStart(2,'0'); }
+function tick() {
+    const now = new Date();
+    document.getElementById('clock-time').textContent =
+        pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
+    document.getElementById('clock-date').textContent =
+        DAYS[now.getDay()] + '  ' + pad(now.getDate()) + ' ' + MONTHS[now.getMonth()] + ' ' + now.getFullYear();
+}
+tick();
+setInterval(tick, 1000);
+
+// live state from the chat service
+function connect() {
+    const ws = new WebSocket(`ws://${h}:{{CHAT_PORT}}/ws?history=0`);
+    ws.onmessage = ev => {
+        const m = JSON.parse(ev.data);
+        const s = m.state;
+        if (!s) return;
+        document.getElementById('st-link').textContent = s.link
+            ? `connected, nick ${s.nick}, ${s.power} dBm, duty ${(s.duty_ms / 36000).toFixed(1)} %`
+            : 'NOT connected';
+        document.getElementById('st-link').style.color = s.link ? '#66dd66' : '#ff3c3c';
+        document.getElementById('st-counts').textContent = `received ${s.rx}  sent ${s.tx}  bad ${s.bad}  (since Heltec start)`;
+    };
+    ws.onclose = () => {
+        document.getElementById('st-link').textContent = 'service not reachable';
+        document.getElementById('st-link').style.color = '#ff3c3c';
+        setTimeout(connect, 5000);
+    };
+}
+connect();
+</script>
+<script src="/textsize.js"></script>
+</body>
+</html>

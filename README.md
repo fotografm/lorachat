@@ -10,7 +10,7 @@ or encryption. Every message is a broadcast that anyone on the same settings
 can read.
 
 ```
- LoRa simple chat  -  Heltec V3 <-> CardputerZero M5 LoRa  -  nick: balcony
+ lorachat  LoRa simple chat  -  nick: balcony
 #1   09:09:32 <user> hello from the cardputer
      -48 dBm  SNR 9.5 dB
 #2   09:10:05 [balcony] hello back

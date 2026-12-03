@@ -1,8 +1,111 @@
-#!/bin/bash
-# lorachat - open the Heltec V3 LoRa simple chat in picocom.
-# Sends this computer's clock to the Heltec and redraws its screen
-# (2 s after opening, in case opening the port restarted the Heltec).
-# Quit picocom: Ctrl+A then Ctrl+X.
-P=${1:-/dev/ttyUSB0}
-( sleep 2; printf '\033]lc;T=%s\007\014' "$(date +%H:%M:%S)" > "$P" ) &
-exec picocom -q -b 115200 "$P"
+#!/usr/bin/env python3
+"""lorachat - terminal for the Heltec V3 running the LoRa simple chat firmware.
+
+Usage: lorachat [port]
+  port: default /run/lorachat/tty (the lorachatd service) if it exists,
+        otherwise /dev/ttyUSB0 (the Heltec directly).
+
+The Heltec draws the whole screen; this program only passes keys and screen
+output through (like picocom). It sends the computer's clock to the Heltec
+on start, redraws when the window is resized, and quits on /exit (the
+firmware's EXIT message) or on Ctrl+A then Ctrl+X.
+
+Copyright (c) 2026 fotografm. MIT License, see LICENSE.
+"""
+import fcntl
+import os
+import select
+import signal
+import sys
+import termios
+import time
+import tty
+
+EXIT = b"\x1b_lcx;EXIT\x1b\\"
+
+
+def main():
+    if len(sys.argv) > 1:
+        port = sys.argv[1]
+    else:
+        port = "/run/lorachat/tty" if os.path.exists("/run/lorachat/tty") else "/dev/ttyUSB0"
+    try:
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
+    except OSError as ex:
+        sys.exit(f"lorachat: cannot open {port}: {ex.strerror}")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit(f"lorachat: {port} is in use (another lorachat or picocom?)")
+    tty.setraw(fd)
+    a = termios.tcgetattr(fd)
+    a[4] = a[5] = termios.B115200
+    termios.tcsetattr(fd, termios.TCSANOW, a)
+
+    stdin = sys.stdin.fileno()
+    saved = termios.tcgetattr(stdin)
+    tty.setraw(stdin)
+    out = sys.stdout.buffer
+
+    signal.signal(signal.SIGWINCH, lambda *_: os.write(fd, b"\x0c"))   # redraw at new size
+    time.sleep(0.3)
+    os.write(fd, b"\x1b]lc;T=" + time.strftime("%H:%M:%S").encode() + b"\x07\x0c")
+
+    tail = b""
+    ctrl_a = False
+    try:
+        while True:
+            try:
+                r, _, _ = select.select([stdin, fd], [], [])
+            except InterruptedError:
+                continue
+            if stdin in r:
+                data = os.read(stdin, 1024)
+                send = bytearray()
+                quit_now = False
+                for c in data:
+                    if ctrl_a:
+                        ctrl_a = False
+                        if c in (0x18, ord("x"), ord("q"), 0x11):   # Ctrl+X / x / q / Ctrl+Q
+                            quit_now = True
+                            break
+                        send.append(c)                          # Ctrl+A Ctrl+A sends Ctrl+A
+                    elif c == 0x01:
+                        ctrl_a = True
+                    else:
+                        send.append(c)
+                if send:
+                    os.write(fd, bytes(send))
+                if quit_now:
+                    break
+            if fd in r:
+                try:
+                    data = os.read(fd, 4096)
+                except OSError:
+                    break                                       # port gone
+                if not data:
+                    break
+                buf = tail + data
+                k = buf.find(EXIT)
+                if k >= 0:
+                    out.write(buf[:k])
+                    out.flush()
+                    break
+                keep = len(EXIT) - 1                            # the marker may be split
+                cut = len(buf)
+                for n in range(min(keep, len(buf)), 0, -1):
+                    if EXIT.startswith(buf[-n:]):
+                        cut = len(buf) - n
+                        break
+                out.write(buf[:cut])
+                out.flush()
+                tail = buf[cut:]
+    finally:
+        termios.tcsetattr(stdin, termios.TCSADRAIN, saved)
+        out.write(b"\x1b[r\x1b[0m\r\n")
+        out.flush()
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    main()
