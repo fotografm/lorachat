@@ -81,6 +81,7 @@ function popup(nick, p) {
     if (p.sats != null) s += `  sats ${p.sats}`;
     if (p.kmh != null) s += `<br>${p.kmh} km/h`;
     if (p.rssi != null) s += `<br>${p.rssi} dBm  SNR ${p.snr} dB`;
+    else if (p.snr != null) s += `<br>SNR ${p.snr} dB`;
     return s;
 }
 

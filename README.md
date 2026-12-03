@@ -25,6 +25,12 @@ stock M5 LoRa app:
    plots them as tracks on a map. The map page uses OpenStreetMap tiles, and
    the positions, logs and daily GPX files are stored on the machine itself.
 
+A fourth, receive-only companion lives in its own repository:
+**[lorachat-sdr-monitor](https://github.com/fotografm/lorachat-sdr-monitor)**, a
+passive monitor that decodes the same chat (and every other LoRa frame on the
+channel) from an RTL-SDR running in OpenWebRX+, with the same web chat, map and
+GPX files.
+
 The M5 app is a plain public chat: no connection, handshake, addressing or
 encryption. Every message is a broadcast that anyone on the same settings can
 read.
