@@ -1,0 +1,11 @@
+[Unit]
+Description=cardzero: shut down cleanly before the battery is empty
+After=multi-user.target
+
+[Service]
+ExecStart=/usr/local/bin/cz-batteryguard
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

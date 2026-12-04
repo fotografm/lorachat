@@ -11,9 +11,18 @@ I=/usr/share/APPLaunch/share/images/cz-lorachat-gps.png
 
 if [ "$1" = "--remove" ]; then
     sudo rm -f /usr/local/bin/cz-lorachat-gps "$D" "$I"
+    echo "(the battery guard cz-batteryguard stays: remove it with ./install.sh --remove-batteryguard)"
     rm -rf "$APP"
     systemctl --user restart APPLaunch 2>/dev/null || true
     echo "Removed. Logs kept in $H/lorachat, settings in $H/.config/lorachat-gps"
+    exit 0
+fi
+
+if [ "$1" = "--remove-batteryguard" ]; then
+    sudo systemctl disable --now cz-batteryguard 2>/dev/null || true
+    sudo rm -f /usr/local/bin/cz-batteryguard /etc/systemd/system/cz-batteryguard.service
+    sudo systemctl daemon-reload
+    echo "Battery guard removed."
     exit 0
 fi
 
@@ -39,4 +48,11 @@ else
     echo "Restarting the M5 launcher (closes any open app)..."
     systemctl --user restart APPLaunch 2>/dev/null || true
 fi
+# Battery guard: clean shutdown at 5 % (warning from 8 %), for the whole device
+sudo install -m 755 batteryguard/cz-batteryguard /usr/local/bin/cz-batteryguard
+sudo install -m 644 batteryguard/cz-batteryguard.service /etc/systemd/system/cz-batteryguard.service
+sudo systemctl daemon-reload
+sudo systemctl enable cz-batteryguard >/dev/null 2>&1
+sudo systemctl restart cz-batteryguard
+echo "Battery guard running (journalctl -u cz-batteryguard, /var/log/cz-batteryguard.csv)."
 echo "Installed. Open 'lorachat GPS' from the launcher. Logs: $H/lorachat/"
