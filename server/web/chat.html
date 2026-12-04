@@ -237,6 +237,13 @@ function showEvent(ev) {
         lastDay = ev.date;
         add(`&#9472;&#9472; ${esc(ev.date)} &#9472;&#9472;`, 'day');
     }
+    if (ev.kind === 'longtx') {               // antenna test burst for a Cardputer
+        if (ev.what === 'request')
+            add(`    ${esc(ev.time)} long TX request ${ev.dur || 5} s (${ev.rssi} dBm  SNR ${ev.snr} dB, sender clock ${ev.skew >= 0 ? '+' : ''}${ev.skew} s): ${esc(ev.result)}`, 'info');
+        else
+            add(`    ${esc(ev.time)} long TX burst sent, ${((ev.air_ms || 0) / 1000).toFixed(1)} s on air`, 'info');
+        return;
+    }
     if (ev.kind === 'bad') {
         const what = {CRC: 'CRC error, frame corrupted', HDR: 'Header error, frame heard but header damaged',
                       LOST: 'Lost frame, header received but packet never completed'}[ev.what] || ev.what;
