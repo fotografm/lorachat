@@ -7,7 +7,7 @@ the M5Stack CardputerZero** (Cap LoRa-1262, EU_868 settings).
 use exactly the same on-air format, so they talk to each other and to the
 stock M5 LoRa app:
 
-1. **CardputerZero with the GNSS/LoRa Cap: [lorachat GPS](#6-lorachat-gps-cardputerzero-app).**
+1. **CardputerZero with the GNSS/LoRa Cap: [lorachat GPS](#7-lorachat-gps-cardputerzero-app).**
    A launcher app for the CardputerZero. Chat, plus GPS positioning:
    smart position beacons (only when it has a fix), a GPS status icon with
    the satellite count, and a daily GPX log of its own track and of the
@@ -16,14 +16,19 @@ stock M5 LoRa app:
    Firmware you flash to the Heltec. The whole chat runs inside the board:
    plug it into any computer over USB and chat from a plain serial terminal
    such as `picocom`. No GPS is possible with this version. The optional
-   [lorachat terminal client](#4-lorachat-terminal-client) is only a small
+   [lorachat terminal client](#5-lorachat-terminal-client) is only a small
    launcher for it that sets the Heltec clock and quits cleanly.
-3. **Debian-based machine: [lorachatd service](#5-lorachatd-service-web-chat-map-logs).**
+3. **Debian-based machine: [lorachatd service](#6-lorachatd-service-web-chat-map-logs).**
    An always-on service for a Debian machine or container, with a Heltec V3
    (running the firmware above) attached by USB as its radio. Besides the
    simple chat, in a web browser, it decodes the GPS position beacons and
    plots them as tracks on a map. The map page uses OpenStreetMap tiles, and
    the positions, logs and daily GPX files are stored on the machine itself.
+
+The Heltec firmware also exists as a **separate sketch for the Seeed XIAO
+ESP32S3 & Wio-SX1262 kit**, with the same chat and commands, no display, and
+a channel check before every transmission:
+see [XIAO ESP32S3 + Wio-SX1262 firmware](#4-xiao-esp32s3--wio-sx1262-firmware-xiao-only).
 
 A fourth, receive-only companion lives in its own repository:
 **[lorachat-sdr-monitor](https://github.com/fotografm/lorachat-sdr-monitor)**, a
@@ -37,14 +42,14 @@ read.
 
 | Version | Runs on | GPS |
 |---|---|---|
-| [lorachat GPS](#6-lorachat-gps-cardputerzero-app) | CardputerZero + Cap LoRa-1262 (GNSS + LoRa) | sends position beacons, logs GPX |
-| [Heltec firmware](#3-heltec-v3-firmware) (+ [lorachat terminal](#4-lorachat-terminal-client)) | Heltec V3 + any computer with a serial terminal | none |
-| [lorachatd service](#5-lorachatd-service-web-chat-map-logs) | Debian machine or container + Heltec V3 | decodes beacons, map, GPX |
+| [lorachat GPS](#7-lorachat-gps-cardputerzero-app) | CardputerZero + Cap LoRa-1262 (GNSS + LoRa) | sends position beacons, logs GPX |
+| [Heltec firmware](#3-heltec-v3-firmware) (+ [lorachat terminal](#5-lorachat-terminal-client)) | Heltec V3 + any computer with a serial terminal | none |
+| [lorachatd service](#6-lorachatd-service-web-chat-map-logs) | Debian machine or container + Heltec V3 | decodes beacons, map, GPX |
 
 > **Disclaimer:** use this repository entirely at your own risk. The author
 > cannot be held responsible for any damage, including a bricked Heltec,
 > CardputerZero or Cap, lost data or settings, or misuse of the radio. See
-> [Disclaimer](#11-disclaimer).
+> [Disclaimer](#12-disclaimer).
 
 ```
 Heltec terminal (picocom / lorachat)
@@ -67,14 +72,15 @@ Heltec terminal (picocom / lorachat)
 1. [What you need](#1-what-you-need)
 2. [Radio settings and packet format](#2-radio-settings-and-packet-format)
 3. [Heltec V3 firmware](#3-heltec-v3-firmware)
-4. [lorachat terminal client](#4-lorachat-terminal-client)
-5. [lorachatd service: web chat, map, logs](#5-lorachatd-service-web-chat-map-logs)
-6. [lorachat GPS: CardputerZero app](#6-lorachat-gps-cardputerzero-app)
-7. [Position messages](#7-position-messages)
-8. [Notes and quirks](#8-notes-and-quirks)
-9. [Repository layout](#9-repository-layout)
-10. [Licence](#10-licence)
-11. [Disclaimer](#11-disclaimer)
+4. [XIAO ESP32S3 + Wio-SX1262 firmware (XIAO only)](#4-xiao-esp32s3--wio-sx1262-firmware-xiao-only)
+5. [lorachat terminal client](#5-lorachat-terminal-client)
+6. [lorachatd service: web chat, map, logs](#6-lorachatd-service-web-chat-map-logs)
+7. [lorachat GPS: CardputerZero app](#7-lorachat-gps-cardputerzero-app)
+8. [Position messages](#8-position-messages)
+9. [Notes and quirks](#9-notes-and-quirks)
+10. [Repository layout](#10-repository-layout)
+11. [Licence](#11-licence)
+12. [Disclaimer](#12-disclaimer)
 
 ---
 
@@ -83,6 +89,9 @@ Heltec terminal (picocom / lorachat)
 - **Heltec WiFi LoRa 32 V3** (ESP32-S3 + SX1262) with an 868 MHz antenna, for
   the firmware, terminal and service. On Linux it shows up as `/dev/ttyUSB0`
   (CP210x, `10c4:ea60`).
+- Or, instead of the Heltec for the firmware and terminal: a **Seeed XIAO
+  ESP32S3 & Wio-SX1262 kit** with its 868 MHz antenna. It has its own sketch
+  and section: [section 4](#4-xiao-esp32s3--wio-sx1262-firmware-xiao-only).
 - **M5Stack CardputerZero with the Cap LoRa-1262** (SX1262 + ATGM336H GPS)
   for the M5 LoRa app and for lorachat GPS. The M5 LoRa app must be **1.0.4 or
   later** (1.0.1, as on the first images, fails with "PI4IO / POL write
@@ -224,7 +233,185 @@ Heltec to host, as APC strings (`ESC _ lcx;... ESC \`), only in machine mode:
 
 `lcx;EXIT` is always sent after `/exit`.
 
-## 4. lorachat terminal client
+## 4. XIAO ESP32S3 + Wio-SX1262 firmware (XIAO only)
+
+> **This section is only for the Seeed XIAO ESP32S3 & Wio-SX1262 kit.** The
+> XIAO has its own sketch, `firmware/LoRa_SimpleChat_XIAO/`, built and flashed
+> on its own. Nothing in this section applies to the Heltec, and nothing in
+> the Heltec section's build commands applies to the XIAO.
+
+It is the Heltec firmware ported to the XIAO: the same VT100 screen,
+[commands](#using-it) and [side channel](#side-channel-for-programs), and the
+same on-air format. It talks to the M5 app, the Heltec, lorachat GPS and
+lorachatd, and the `lorachat` terminal client works with it unchanged.
+
+**Added in the XIAO firmware only** (the Heltec firmware does not have
+these):
+
+- a [channel check before every transmission](#channel-check-before-transmitting-xiao-only)
+  (listen before talk) with random back-off,
+- a continuously adapting noise floor, shown on the divider line,
+- the `/cca` command to see and set the channel check.
+
+| | XIAO ESP32S3 + Wio-SX1262 |
+|---|---|
+| Sketch | `firmware/LoRa_SimpleChat_XIAO/LoRa_SimpleChat_XIAO.ino` |
+| Board (FQBN) | `esp32:esp32:XIAO_ESP32S3:USBMode=hwcdc,CDCOnBoot=default` |
+| Serial port | `/dev/ttyACM0` (`303a:1001`, "Espressif USB JTAG/serial debug unit") |
+| Libraries | RadioLib 6.6.0 only (no Heltec library) |
+| Display | none (the board has no screen) |
+| LED | the orange user LED flashes on receive and lights while sending |
+| Default nickname / TX power | `xiao` / -9 dBm (change with `/nick`, `/power`, kept in flash) |
+| Channel check | on, margin 6 dB (change with `/cca`, kept in flash) |
+| Radio pins | NSS 41, DIO1 39, RESET 42, BUSY 40, SCK 7, MISO 8, MOSI 9 |
+| Antenna switch | DIO2 (transmit) + GPIO 38 (receive) |
+| TCXO | 1.8 V |
+
+The pins are the ones Meshtastic uses for this kit (`seeed_xiao_s3`).
+
+**Fit the antenna** to the U.FL connector on the Wio-SX1262 board before
+anything can transmit.
+
+### No BOOT button needed
+
+The tiny BOOT button is hard to press, and impossible on a remote unit. This
+firmware never needs it, because it is built with `USBMode=hwcdc`: the
+ESP32-S3's built-in USB serial/JTAG interface is used, and esptool can reset
+the chip into download mode through it, even while lorachat is running.
+
+- **Don't build it with the default USB mode (TinyUSB).** The board then shows
+  up as `seeed-xiao-s3` in `lsusb` (as with the factory and Meshtastic
+  firmware), and esptool can no longer reach download mode without BOOT.
+- **First flash on a XIAO that runs TinyUSB firmware:** hold BOOT while
+  plugging it in, once. After that, never again.
+- If the radio fails to start, the firmware repeats `Radio init failed N`
+  every 5 s with USB still working, so it can still be reflashed remotely.
+
+### Build and flash
+
+One-time setup as in [section 3](#build-and-flash) (`esp32:esp32@3.0.7` and
+`RadioLib@6.6.0`; the Heltec library is not needed). Close any terminal that
+has the port open (`lorachat`, picocom), then:
+
+```
+cd firmware
+B=esp32:esp32:XIAO_ESP32S3:USBMode=hwcdc,CDCOnBoot=default
+arduino-cli compile -b $B --output-dir build-xiao LoRa_SimpleChat_XIAO
+arduino-cli upload -b $B -p /dev/ttyACM0 --input-dir build-xiao LoRa_SimpleChat_XIAO
+```
+
+With esptool and the files from `build-xiao/`:
+
+```
+# first time on a XIAO that had other firmware: erase, then the full image
+esptool.py --chip esp32s3 -p /dev/ttyACM0 erase_flash
+esptool.py --chip esp32s3 -p /dev/ttyACM0 -b 921600 write_flash 0x0 LoRa_SimpleChat_XIAO.ino.merged.bin
+# updates: app only, keeps the nickname and TX power
+esptool.py --chip esp32s3 -p /dev/ttyACM0 -b 921600 write_flash 0x10000 LoRa_SimpleChat_XIAO.ino.bin
+```
+
+The erase also wipes the saved nickname and TX power: set them again with
+`/nick` and `/power` (TX power starts at -9 dBm).
+
+### Channel check before transmitting (XIAO only)
+
+Many LoRa systems share 869.525 MHz and the channels around it (Meshtastic,
+MeshCore, Reticulum, LoRaWAN, ...), and a lorachat message takes 1.4-4.4 s on
+air at SF12. To avoid talking over other stations, the XIAO checks the
+channel before every transmission, both for messages typed on the keyboard
+and for messages sent by lorachatd.
+
+**The channel counts as busy if any of these is true:**
+
+| Check | Catches |
+|---|---|
+| 1. Frame arriving | a lorachat/M5 frame whose header has been received but which has not finished yet |
+| 2. Signal level (energy) | **any kind of signal** in the 125 kHz receive channel: the instantaneous RSSI is sampled 8 times over 80 ms, and the channel is busy if at least 3 samples are above *noise floor + margin*. Works for every protocol and modulation, as long as the signal is above the noise |
+| 3. CAD (channel activity detection) | LoRa at our own settings (SF12, 125 kHz), **also below the noise floor**, which the signal-level check cannot see |
+
+The checks run in this order and stop at the first one that finds the
+channel busy. CAD needs about 65 ms. If all three are clear, the message is
+sent straight away.
+
+**If the channel is busy,** the XIAO keeps receiving, waits a random 1-5 s
+and checks again. The random wait stops two stations that waited for the same
+frame from transmitting at the same moment afterwards. The status bar shows
+what it found and when it tries again, for example:
+
+```
+Channel busy: signal -78 dBm, floor -95. Check 2/8 in 3.4 s
+Sent, 1.6 s on air, after 1 busy check
+```
+
+After 8 busy checks (about 8-40 s) it gives up: the message is not sent,
+`Not sent (channel busy 8 times ...): text` appears in the message list, and
+the text goes back to the typing line so you can send it again with Enter
+(unless you have started typing something new). Only one message waits at a
+time; sending another meanwhile shows "Still waiting for a clear channel for
+the previous message". The 10 % duty-cycle limit is checked both when you
+send and again just before transmitting.
+
+**Adaptive noise floor.** The signal-level check needs to know what "quiet"
+is, and that depends on where the XIAO is: next to a computer the noise can
+be 20 dB higher than outdoors. The firmware therefore measures the noise
+floor all the time:
+
+- every 300 ms it takes one instantaneous RSSI sample, but only while no
+  frame is arriving;
+- it keeps the last 100 samples (30 s);
+- the noise floor is the 20th percentile of those samples (the level that
+  80 % of the samples are above).
+
+The busy threshold is always the current floor + margin, so it follows the
+surroundings by itself. A drop (for example carrying the XIAO from the desk
+outdoors) is followed within about 6 s. A rise takes about 24 s, on purpose,
+so that a long transmission (Meshtastic traffic, a 4 s SF12 frame) cannot
+push the floor up and blind the check. The floor is known 3 s after start;
+until then only checks 1 and 3 are used.
+
+The divider line shows the current floor, e.g.
+`... rx 3 tx 2 bad 0 floor -95dBm`, with `cca off` added when the check is
+switched off.
+
+**`/cca` command:**
+
+| Input | Does |
+|---|---|
+| `/cca` | show: on/off, margin, noise floor, the RSSI right now, and how many checks found the channel busy since start |
+| `/cca on` / `/cca off` | switch the channel check on or off (off = send at once, as the Heltec firmware does) |
+| `/cca N` | margin in dB above the noise floor, 2-30 (default 6) |
+
+The setting and the margin are kept in flash like the nickname and TX power
+(a full erase resets them to on / 6 dB).
+
+**Choosing the margin:** a smaller margin catches weaker signals but may
+count noise bursts as busy; a larger one only reacts to stronger signals. 6 dB
+works well in normal surroundings. Next to a computer, where the noise floor
+is high and jumpy, `/cca 10` avoids false "busy" results.
+
+**Limits:**
+
+- Signals weaker than the noise floor are only detected if they are LoRa at
+  SF12/125 kHz (CAD). A weak Meshtastic or MeshCore signal below the noise is
+  not seen.
+- Like any listen-before-talk, it can't hear a "hidden" station: one that the
+  receiving end hears but the XIAO doesn't. Collisions are rarer, not
+  impossible.
+- Only our 125 kHz channel around 869.525 MHz is measured (869.4625-869.5875
+  MHz). Signals entirely outside it are ignored, which is correct, as they
+  don't collide with us.
+
+### Using it
+
+```
+lorachat /dev/ttyACM0                 # or: picocom -b 115200 /dev/ttyACM0
+```
+
+`lorachat` on its own looks for `/dev/ttyUSB0` (the Heltec), so give it the
+port. For lorachatd with a XIAO, set `Environment=LORACHAT_PORT=/dev/ttyACM0`
+in `lorachatd.service`. Opening the port does not restart the XIAO.
+
+## 5. lorachat terminal client
 
 `lorachat` is a small Python program (standard library only) that replaces
 picocom for the Heltec:
@@ -242,7 +429,7 @@ lorachat                   # or: lorachat /dev/ttyUSB1
 
 Non-root users need to be in the `dialout` group.
 
-## 5. lorachatd service: web chat, map, logs
+## 6. lorachatd service: web chat, map, logs
 
 `server/lorachatd.py` turns a machine with a Heltec into an always-on chat
 station. It records the open channel and every GPS track even when nobody is
@@ -293,7 +480,7 @@ browser needs internet access for the map.
 the Heltec is unplugged) and set the container's timezone, or the clock sent
 to the Heltec will be UTC.
 
-## 6. lorachat GPS: CardputerZero app
+## 7. lorachat GPS: CardputerZero app
 
 `cardputer/lorachat_gps.py` is a launcher app for the CardputerZero. It drives
 the Cap's SX1262 and GPS directly (no other software needed) and draws on the
@@ -380,7 +567,7 @@ and says "radio was reset - set up again" instead of failing every send.
   next start has a fix at once. This costs the ~52 mA above until the M5 LoRa
   or GPS app, LXMF Chat, a reboot or the power slider switches it off.
 
-## 7. Position messages
+## 8. Position messages
 
 Positions are ordinary chat messages, so the stock M5 LoRa app shows them as
 text:
@@ -398,7 +585,7 @@ them to GPX.
 **Privacy:** beacons are sent in clear text at full precision to anyone
 listening. Turn them off with `/beacon off` where that matters.
 
-## 8. Notes and quirks
+## 9. Notes and quirks
 
 - **TX power:** RadioLib 6.6 limits the SX1262 PA current to 60 mA, which caps
   the output at about 14 dBm whatever power is set. The firmware raises the
@@ -412,10 +599,11 @@ listening. Turn them off with `/beacon off` where that matters.
 - **Debug output:** never use the Heltec library's `RADIOLIB()` macro in the
   firmware: it prints to the serial port and corrupts the terminal screen.
 
-## 9. Repository layout
+## 10. Repository layout
 
 ```
 firmware/LoRa_SimpleChat/LoRa_SimpleChat.ino   Heltec V3 firmware
+firmware/LoRa_SimpleChat_XIAO/                 XIAO ESP32S3 + Wio-SX1262 firmware (XIAO only)
 lorachat                                       terminal client (Python)
 install.sh                                     installs the terminal client
 server/lorachatd.py                            always-on service
@@ -427,7 +615,7 @@ cardputer/install.sh                           app installer
 cardputer/launcher/                            launcher wrapper, entry, icon
 ```
 
-## 10. Licence
+## 11. Licence
 
 This project is released under the MIT License, see [LICENSE](LICENSE).
 
@@ -438,7 +626,7 @@ from the MIT-licensed [cz-desk-mode](https://github.com/InstantComet/cz-desk-mod
 Libraries needed to build the firmware are installed separately under their
 own licences. Details in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## 11. Disclaimer
+## 12. Disclaimer
 
 This software and documentation are provided "as is", without warranty of any
 kind (see also the MIT License). You use, build, flash and install anything
