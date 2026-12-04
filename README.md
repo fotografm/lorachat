@@ -313,6 +313,7 @@ Besides the screen, the firmware has a small machine interface, used by
 | `lc;Q` | ask for a `HI` report now |
 | `lc;S=<8 hex or ->;<text as hex>` | send a message (optionally as a reply) |
 | `lc;M=1` / `lc;M=0` | live signal meter on for 10 s (renew to keep it running) / off |
+| `lc;L=<pre>;<frame as hex>` | send a raw frame (no nick header) with a preamble of `pre` symbols, 8-1000: the long-TX test burst ([section 7](#long-tx-test-and-signal-view)). Goes through the channel check and duty count like a message; the preamble is set back to 20 afterwards |
 
 Heltec to host, as APC strings (`ESC _ lcx;... ESC \`), only in machine mode:
 
@@ -492,6 +493,12 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
     sends readings while at least one page has the meter on and visible; it
     stops by itself 10 s after the last renewal, so a terminal on the same
     Heltec never gets them.
+- **Long-TX test:** lorachatd answers a Cardputer's long-TX request with a
+  burst of 5-30 s ([section 7](#long-tx-test-and-signal-view)). Each request
+  shows as an amber line with its length, level, the sender's clock offset
+  and the result ("burst queued" or why it was refused), and the burst as
+  "long TX burst sent, N s on air". The sender's clock usually shows about
+  -2 s: that is the request's own time on air (about 1.7 s), not clock drift.
 - **Pokes hidden / Pokes shown** button: `!poke` frames (see section 7) are
   hidden by default and never numbered; the newest one is shown under the
   meter either way.
@@ -560,7 +567,7 @@ bcn 11:06 poke 11:08 +22dBm 0.4% rx 3 tx 2                <- last beacon, last p
 11:03 [walker] on my way                                  <- sent: green
 11:05 <bike> pos 52.51234,13.40123 1.2 km away -88dBm     <- received position, distance from you
 > type here_                                       9/116
-Enter send  Tab pos now  Fn+F/X scroll  /help  Esc x2 quit
+Fn+F/X history  Fn+L/M scroll  Tab pos  /help  Esc x2 quit
 ```
 
 ### Battery gauge and clean shutdown
@@ -598,13 +605,116 @@ an empty battery simply cuts the power with the system running.
 |---|---|
 | text + Enter | send (max 116 characters) |
 | Tab | send a position beacon now (needs a fix) |
-| Fn+F / Fn+X | scroll up / down |
+| Fn+F / Fn+X | previous / next sent line (messages and commands, last 50, kept across restarts); past the newest you get back what you were typing |
+| Fn+L / Fn+M | scroll the messages up / down a page |
+| Fn+K / Fn+N | jump to the oldest / newest message |
+| Fn+1 | signal view on / off (also Esc) |
+| Fn+Tab | long-TX test with the last length used (default 5 s) |
 | Esc twice | quit (radio to sleep, GPS stays powered) |
 | `/nick NAME` | nickname, shared with the M5 LoRa app (`~/.config/Cap-LoRa-1262/nickname`) |
 | `/power DBM` | TX power -9..22 dBm (default 22, as the M5 app) |
 | `/beacon on` / `/beacon off` | automatic position beacons |
 | `/poke on` / `/poke off` / `/poke N` | `!poke` every 5 min (on, the default) or every N s (30-3600) |
+| `/cca` / `/cca on` / `/cca off` / `/cca N` | channel check before sending: show / on / off / margin N dB (2-30, default 6) |
+| `/longtx` / `/longtx N` | long-TX test: ask ct154 for a 5 s (or N = 5-30 s) burst |
+| `/meter` | signal view on / off |
 | `/help` | keys and commands |
+
+Settings (power, beacon, poke, channel check) are kept in
+`~/.config/lorachat-gps/config.json`, the line history in `history.json` next
+to it.
+
+The Fn layer comes from the keyboard's device tree: Fn+F/X/Z/C are the arrow
+keys, Fn+L/M page up/down, Fn+K/N home/end, Fn+1..0 F1..F10. The app tracks Fn
+itself (held, or tapped up to 3 s before Tab) for Fn+Tab.
+
+### Channel check
+
+Before every transmission (messages, beacons, pokes, long-TX requests) the app
+checks the channel the same way as the Heltec firmware
+([section 3](#channel-check-before-transmitting)):
+
+1. a frame arriving or just received: busy;
+2. energy: 8 readings 10 ms apart, busy if 3 are more than the margin (6 dB)
+   above the noise floor. The floor is the 20th percentile of the last 30 s,
+   one reading every 0.3 s while nothing is being received;
+3. CAD (channel activity detection) at SF12, which also finds LoRa below the
+   noise floor.
+
+Busy: the status line says "channel busy (why), check 2/8 in 3.4 s" and it
+tries again after a random 1-5 s, at most 8 times; frames arriving meanwhile
+are still received. After 8 busy checks it gives up with a red "not sent"
+line, and a typed message goes back into the input line.
+
+### Long-TX test and signal view
+
+For aligning the Cardputer's antenna (or a directional one on it) towards
+ct154. **Fn+Tab** or `/longtx [N]` sends a short request; ct154 answers with
+one long burst and the Cardputer shows a live signal meter at once:
+
+```
+CardputerZero LONG TX 5 s          19:12 [###] 57%
+-092 dBm  floor -117  max -091                     <- now, floor, strongest since the request
+-130 -120 -110 -100 -90 -80 -70 -60 -50
+[##########################|          ]            <- bar, fixed -130..-50 dBm
++30                                                <- comb: the last 5 s, newest on the right,
++20       ||||||||||          ||||||||                drawn from the noise floor: floor - 5 dB
++10       ||||||||||||||||||||||||||||                at the bottom, floor + 35 dB at the top
+floor ||||||||||||||||||||||||||||||||                (2 px per dB)
+burst from balcony: -091 dBm  SNR 9.8 dB
+Esc back to chat   Fn+Tab new request
+```
+
+- The meter reads the radio's instantaneous signal level on every pass of the
+  radio loop and redraws about 23 times a second. The bar rises at once and
+  falls back with a 100 ms time constant; the white marker holds the peak for
+  1 s; the blue mark is the noise floor.
+- The comb's floor is fixed when the view opens, so a long burst does not
+  drag the scale up with it.
+- While the view is open the app sends nothing (messages wait in the queue),
+  so it cannot talk over the burst.
+- It goes back to the chat by itself N + 5 s after the request went out
+  (longer while a signal is still above the floor), or with **Esc**. A green
+  line in the chat keeps the burst's level and SNR; if nothing came: "long TX:
+  no burst received" with the strongest reading.
+
+**Signal view:** **Fn+1** (or `/meter`) opens the same screen headed SIGNAL
+without asking for a burst and without a time limit; the bottom line shows the
+last frame received (time, dBm, SNR). Fn+1 or Esc goes back. Useful with a
+steady source such as `/longtx 30` or another station's pokes.
+
+**The request** is a hidden frame (no `0x80` nick header, so stock M5 apps do
+not show it):
+
+```
+"LTX" 0x02 | time, u32 big-endian | seconds, u8 (5-30) | code, 8 bytes    (17 bytes)
+code = HMAC-SHA256(shared secret, the first 9 bytes), first 8 bytes
+```
+
+(`"LTX" 0x01` + time + code, 16 bytes, is the older 5 s form, still accepted.)
+lorachatd sends the burst only if:
+
+- the code is right (the secret is in `/etc/lorachat/longtx.key` on the
+  station and `~/.config/lorachat-gps/longtx.key` on the Cardputer: 64 hex
+  digits, mode 600, the same on both; **never in this repository**);
+- the sender's clock is within **2 hours** of the station's (generous on
+  purpose: the Cardputer's clock runs free without network or GPS time);
+- that exact request was not served before (so a recorded request cannot be
+  replayed);
+- the last burst ended at least 20 s ago, and the burst would not take the
+  hour's airtime over 8 %.
+
+Make a secret on the station and copy it to the Cardputer:
+
+```
+umask 077; python3 -c "import os;print(os.urandom(32).hex())" > /etc/lorachat/longtx.key
+```
+
+**The burst** is one SF12 frame `"LTXR"` + the station's nick with a preamble
+of N / 32.8 ms symbols (5 s = 153, 30 s = 916): a steady LoRa preamble the
+whole time, decoded at the end so the Cardputer also gets the packet's RSSI
+and SNR. It is sent at the station's normal TX power, after the normal channel
+check.
 
 ### Poke
 

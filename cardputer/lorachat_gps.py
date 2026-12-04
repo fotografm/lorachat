@@ -34,10 +34,14 @@ antenna switch = PI4IOE5V6408 (I2C1 0x43) P0 HIGH.
 Copyright (c) 2026 fotografm. MIT License, see LICENSE.
 """
 import asyncio
+import collections
 import datetime
+import hashlib
+import hmac
 import json
 import math
 import os
+import random
 import signal
 import socket
 import subprocess
@@ -68,6 +72,21 @@ SLOW_S        = 600     # beacon interval while standing still
 POKE_TEXT     = "!poke" # keep-alive / test frame (ct154 page hides it, shows its level)
 POKE_DEFAULT  = 300     # s between pokes; /poke N, /poke off
 POKE_MIN      = 30      # shortest interval (about 5 % of the 10 % duty limit)
+# Long-TX antenna test: Fn+Tab (or /longtx) asks ct154 for a 5 s SF12 burst and
+# shows a live signal meter meanwhile. Request = hidden frame "LTX" 0x01 + time
+# + HMAC-SHA256 code (shared secret in LONGTX_KEY, same key as on ct154).
+COMB_BELOW, COMB_ABOVE = 5, 35   # long-TX comb: floor-5 .. floor+35 dB (2 px/dB)
+LONGTX_DEF    = 5       # s burst length for Fn+Tab / plain /longtx; /longtx N = 5-30 s
+LONGTX_AFTER  = 5       # meter stays burst length + this long after the request went out
+LONGTX_EXTRA  = 20      # ... at most burst length + this long in all
+# Channel check before every transmission (as the Heltec/XIAO firmware):
+# 1. a frame arriving, 2. energy above the adaptive noise floor, 3. CAD at SF12;
+# busy -> wait a random 1-5 s, up to 8 checks, then give up.
+CCA_SAMPLES, CCA_MIN_HITS, CCA_MARGIN_DB, CCA_TRIES = 8, 3, 6, 8
+CCA_BACKOFF = (1.0, 5.0)
+FLOOR_N, FLOOR_EVERY = 100, 0.3   # noise floor = 20th percentile of the last 30 s
+HIST_N   = 50           # sent messages / commands kept for Fn+F / Fn+X
+M_MIN, M_MAX, M_HIST, M_TAU = -130.0, -50.0, 5.0, 0.1   # meter scale dBm, comb s, decay s
 FIX_MAX_AGE   = 5       # s; older GPS data = no fix
 TRACK_S       = 15      # own track point at most every 15 s ...
 TRACK_M       = 10      # ... when moved 10 m, or every 5 min anyway
@@ -92,12 +111,15 @@ HOME     = os.path.expanduser("~")
 CFG      = os.path.join(HOME, ".config", "lorachat-gps", "config.json")
 NICKFILE = os.path.join(HOME, ".config", "Cap-LoRa-1262", "nickname")
 LOG_DIR  = os.path.join(HOME, "lorachat")
+LONGTX_KEY = os.path.join(HOME, ".config", "lorachat-gps", "longtx.key")
+HISTFILE   = os.path.join(HOME, ".config", "lorachat-gps", "history.json")
 
 FONT_DIR = "/usr/share/fonts/truetype/dejavu/"
 F_MONO   = ImageFont.truetype(FONT_DIR + "DejaVuSansMono.ttf", 11)
 F_MONO_B = ImageFont.truetype(FONT_DIR + "DejaVuSansMono-Bold.ttf", 11)
 F_HOST   = ImageFont.truetype(FONT_DIR + "DejaVuSansMono-Bold.ttf", 13)
 F_SMALL  = ImageFont.truetype(FONT_DIR + "DejaVuSansMono.ttf", 9)
+F_BIG    = ImageFont.truetype(FONT_DIR + "DejaVuSansMono-Bold.ttf", 15)
 
 # Same colours as the lorachat terminal and web chat; no pale grey (too faint on this LCD)
 BG, BAR = (0, 0, 0), (0, 0, 0)
@@ -190,8 +212,8 @@ def parse_pos(text):
 # ── SX1262 driver (spidev + libgpiod 2), from cardputerzero-pingpong ─────────
 class SX1262:
     BW_CODE = {62.5: 0x03, 125.0: 0x04, 250.0: 0x05}
-    TX_DONE, RX_DONE, PREAMBLE_DET, HDR_VALID, HDR_ERR, CRC_ERR, TIMEOUT = \
-        0x001, 0x002, 0x004, 0x010, 0x020, 0x040, 0x200
+    TX_DONE, RX_DONE, PREAMBLE_DET, HDR_VALID, HDR_ERR, CRC_ERR, CAD_DONE, CAD_DET, TIMEOUT = \
+        0x001, 0x002, 0x004, 0x010, 0x020, 0x040, 0x080, 0x100, 0x200
 
     def __init__(self):
         import gpiod
@@ -265,7 +287,7 @@ class SX1262:
         v = self.read_reg(0x0736)[0]                    # errata 15.4: IQ (normal)
         self.write_reg(0x0736, [v | 0x04])
         irq = self.TX_DONE | self.RX_DONE | self.PREAMBLE_DET | self.HDR_VALID | self.HDR_ERR | \
-            self.CRC_ERR | self.TIMEOUT
+            self.CRC_ERR | self.CAD_DONE | self.CAD_DET | self.TIMEOUT
         dio1 = self.TX_DONE | self.RX_DONE | self.HDR_ERR | self.CRC_ERR | self.TIMEOUT
         self.cmd(0x08, [irq >> 8, irq & 0xFF, dio1 >> 8, dio1 & 0xFF, 0, 0, 0, 0])
         err = self.read(0x17, (), 2)
@@ -301,6 +323,18 @@ class SX1262:
 
     def dio1(self):
         return self.gpio.get_value(PIN_DIO1) == self._Value.ACTIVE
+
+    def start_cad(self):
+        """Channel activity detection: 2 symbols at SF12, detPeak 30, detMin 10
+        (Semtech AN1200.48, the values RadioLib uses on the Heltec). ~70 ms."""
+        self.cmd(0x80, [0x00])
+        self.clear_irq()
+        self.cmd(0x88, [0x01, 30, 10, 0x00, 0x00, 0x00, 0x00])   # SetCadParams, exit to standby
+        self.cmd(0xC5)                                           # SetCad
+
+    def rssi_inst(self):
+        """Instantaneous RSSI of the channel (GetRssiInst), dBm; fine while receiving."""
+        return -self.read(0x15, (), 1)[0] / 2.0
 
     def poll_rx(self):
         if not self.dio1():
@@ -576,6 +610,8 @@ class State:
         self.power = DEFAULT_POWER
         self.beacon = True
         self.poke = POKE_DEFAULT    # seconds between pokes, 0 = off
+        self.cca = True             # channel check before sending
+        self.ccam = CCA_MARGIN_DB   # energy margin above the noise floor, dB
         self.load()
         try:
             self.nick = open(NICKFILE).read().strip()[:MAX_NICK] or "cardputer"
@@ -598,12 +634,26 @@ class State:
         self.batt = {"pct": None, "charging": False, "level": "ok", "msg": ""}
         self.batt_read = 0.0
         self.batt_warned = 0.0
+        self.meter = None               # Meter while the long-TX view is open
+        self.longtx_dur = LONGTX_DEF    # Fn+Tab repeats the last /longtx length
+        self.floor_buf = collections.deque(maxlen=FLOOR_N)
+        self.floor_t = 0.0
+        self.busy = 0                   # channel checks that found it busy
+        self.cca_note = ""              # "channel busy ..." while waiting to send
+        try:
+            self.hist = [str(x) for x in json.load(open(HISTFILE))][-HIST_N:]
+        except Exception:
+            self.hist = []
+        self.hist_i = None              # position while browsing with Fn+F / Fn+X
+        self.hist_draft = ""
 
     def load(self):
         try:
             c = json.load(open(CFG))
             self.power = max(-9, min(22, int(c.get("power", self.power))))
             self.beacon = bool(c.get("beacon", self.beacon))
+            self.cca = bool(c.get("cca", self.cca))
+            self.ccam = max(2, min(30, int(c.get("ccam", self.ccam))))
             p = int(c.get("poke", self.poke))
             self.poke = 0 if p <= 0 else max(POKE_MIN, min(3600, p))
         except Exception:
@@ -612,7 +662,8 @@ class State:
     def save(self):
         try:
             os.makedirs(os.path.dirname(CFG), exist_ok=True)
-            json.dump({"power": self.power, "beacon": self.beacon, "poke": self.poke}, open(CFG, "w"))
+            json.dump({"power": self.power, "beacon": self.beacon, "poke": self.poke,
+                       "cca": self.cca, "ccam": self.ccam}, open(CFG, "w"))
         except Exception:
             pass
 
@@ -623,6 +674,22 @@ class State:
             first = False
         self.lines = self.lines[-300:]
 
+    def noise_floor(self):
+        if len(self.floor_buf) < 10:
+            return None
+        v = sorted(self.floor_buf)
+        return v[len(v) // 5]
+
+    def remember(self, line):
+        if line and (not self.hist or self.hist[-1] != line):
+            self.hist = (self.hist + [line])[-HIST_N:]
+            try:
+                os.makedirs(os.path.dirname(HISTFILE), exist_ok=True)
+                json.dump(self.hist, open(HISTFILE, "w"))
+            except Exception:
+                pass
+        self.hist_i = None
+
     def say(self, text, secs=3):
         self.toast, self.toast_until = text, now() + secs
 
@@ -632,7 +699,161 @@ class State:
         return sum(x[1] for x in self.txlog)
 
 
+class Meter:
+    """State of the long-TX meter view."""
+    def __init__(self):
+        self.start = now()
+        self.phase = "send"           # send -> listen; failed
+        self.until = now() + LONGTX_DEF + LONGTX_EXTRA
+        self.samples = collections.deque()   # (t, dBm)
+        self.last = None
+        self.disp = M_MIN
+        self.peak, self.peak_t = M_MIN, 0.0
+        self.max = None               # strongest reading since the request
+        self.t_draw = 0.0
+        self.result = None            # (rssi, snr, nick) of the decoded burst
+        self.dur = LONGTX_DEF
+        self.note = ""
+        self.base = None              # noise floor the comb is drawn from (fixed once known)
+        self.lastrx = None            # (time, event, rssi, snr) of the last frame while open
+
+    def add(self, v):
+        t = now()
+        self.samples.append((t, v))
+        while self.samples and t - self.samples[0][0] > M_HIST + 0.2:
+            self.samples.popleft()
+        self.last = v
+        if v > self.disp:
+            self.disp = v                       # attack: immediate
+        if v >= self.peak:
+            self.peak, self.peak_t = v, t
+        if self.max is None or v > self.max:
+            self.max = v
+
+    def floor(self):
+        if len(self.samples) < 20:
+            return None
+        vs = sorted(v for _, v in self.samples)
+        return vs[len(vs) // 5]
+
+    def signal(self):
+        """Something clearly above the floor right now (a burst arriving)."""
+        f = self.floor()
+        return f is not None and self.last is not None and self.last > f + 6
+
+
+def d3(v):
+    """Sign and always three digits (-099, -104): text that never changes length."""
+    if v is None:
+        return "----"
+    r = int(round(v))
+    return ("-" if r < 0 else "+") + "%03d" % abs(r)
+
+
+def m_x(v, w):
+    return int(max(0.0, min(1.0, (v - M_MIN) / (M_MAX - M_MIN))) * w)
+
+
+def m_col(v):
+    return RED if v >= -70 else AMBER if v >= -88 else GREEN
+
+
+def render_meter(st, host):
+    m = st.meter
+    t = now()
+    dt = t - m.t_draw if m.t_draw else 0.04
+    m.t_draw = t
+    if m.last is not None:                      # decay towards the newest reading
+        m.disp = m.last + (m.disp - m.last) * math.exp(-dt / M_TAU)
+    if t - m.peak_t > 1.0:
+        m.peak = max(m.last if m.last is not None else M_MIN, m.peak - 20 * dt)
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    d.text((3, 1), host, font=F_HOST, fill=HOSTG)
+    x = 3 + int(F_HOST.getlength(host)) + 6
+    d.text((x, 1), "SIGNAL" if m.phase == "watch" else "LONG TX %d s" % m.dur, font=F_HOST, fill=RED)
+    clock = time.strftime("%H:%M")
+    bx = draw_battery(d, st.batt, W - 3)
+    d.text((bx - 6 - F_MONO_B.getlength(clock), 3), clock, font=F_MONO_B, fill=WHITE)
+    fresh = m.samples and t - m.samples[-1][0] < 0.3
+    fl = m.floor()
+    d.text((3, 18), "%s dBm  floor %s  max %s" % (d3(m.last if fresh else None), d3(fl), d3(m.max)),
+           font=F_BIG, fill=WHITE)
+    # scale + bar
+    y_lab, y_bar, bar_h = 36, 47, 13
+    for db in range(int(M_MIN), int(M_MAX) + 1, 10):
+        xx = m_x(db, W - 1)
+        lab = str(db)
+        lw = F_SMALL.getlength(lab)
+        d.text((max(0, min(W - lw, xx - lw / 2)), y_lab), lab, font=F_SMALL, fill=AMBER)
+    d.rectangle((0, y_bar, W, y_bar + bar_h), fill=(12, 26, 12))
+    if fresh:
+        xe = m_x(m.disp, W)
+        for lo, hi, col in ((M_MIN, -88, GREEN), (-88, -70, AMBER), (-70, M_MAX, RED)):
+            a, b = m_x(lo, W), min(m_x(hi, W), xe)
+            if b > a:
+                d.rectangle((a, y_bar + 2, b, y_bar + bar_h - 2), fill=col)
+        px = m_x(m.peak, W - 2)
+        d.rectangle((px, y_bar, px + 1, y_bar + bar_h), fill=WHITE)
+    if fl is not None:
+        fx = m_x(fl, W - 2)
+        d.rectangle((fx, y_bar - 2, fx + 1, y_bar + bar_h + 2), fill=(74, 122, 255))
+    # comb: last 5 s, newest on the right. Drawn relative to the noise floor
+    # (floor - 5 dB at the bottom, floor + 35 dB at the top, 2 px per dB), so a
+    # few dB of antenna change show clearly. The floor is fixed when the view
+    # opens, so a long burst does not drag the scale up with it.
+    y_top, y_bot = y_bar + bar_h + 3, 143
+    d.rectangle((0, y_top, W, y_bot), fill=(10, 18, 10))
+    for db in range(int(M_MIN) + 10, int(M_MAX), 10):
+        d.line((m_x(db, W - 1), y_bar, m_x(db, W - 1), y_bar + bar_h), fill=(42, 90, 42))
+    if m.base is None and fl is not None and not m.signal():
+        m.base = fl
+    ch = y_bot - y_top
+    lo = (m.base if m.base is not None else M_MIN + 5) - COMB_BELOW
+    span = COMB_BELOW + COMB_ABOVE
+    def cy(v):
+        return y_bot - max(0.0, min(1.0, (v - lo) / span)) * ch
+    for off in range(0, COMB_ABOVE, 10):
+        yy = int(cy(lo + COMB_BELOW + off))
+        d.line((0, yy, W, yy), fill=(30, 52, 30))
+    for ts, v in m.samples:
+        age = t - ts
+        if 0 <= age <= M_HIST:
+            xx = int(W - 1 - age / M_HIST * (W - 1))
+            d.line((xx, y_bot, xx, min(y_bot - 1, int(cy(v)))), fill=m_col(v))
+    for off in range(0, COMB_ABOVE, 10):       # labels last, over the teeth
+        yy = int(cy(lo + COMB_BELOW + off))
+        lab = "floor" if off == 0 else "+%d" % off
+        d.text((2, yy - 10), lab, font=F_SMALL, fill=(74, 122, 255) if off == 0 else AMBER)
+    # what is happening
+    if m.phase == "watch":
+        if m.lastrx:
+            tm, ev, rs, sn = m.lastrx
+            txt = "last %s %s %s dBm" % ("frame" if ev == "RX" else ev, tm, d3(rs)) + \
+                (" SNR %.1f" % sn if sn is not None else "")
+        else:
+            txt = "watching, chat sending paused"
+        col = AMBER
+    elif m.result:
+        txt, col = "burst from %s: %s dBm  SNR %.1f dB" % (m.result[2], d3(m.result[0]), m.result[1]), GREEN
+    elif m.phase == "send":
+        txt, col = st.cca_note or "sending request to ct154...", AMBER
+    elif m.phase == "failed":
+        txt, col = m.note or "request not sent", RED
+    elif m.signal():
+        txt, col = "signal above the floor - burst arriving", AMBER
+    else:
+        txt, col = "request sent %s - waiting (%d s)" % (m.note, max(0, m.until - t)), AMBER
+    d.text((3, 145), txt[:COLS], font=F_MONO, fill=col)
+    d.rectangle((0, H - 11, W, H), fill=GREEN)
+    d.text((3, H - 11), "Fn+1 or Esc back to chat" if m.phase == "watch" else
+           "Esc back to chat   Fn+Tab new request", font=F_SMALL, fill=(0, 0, 0))
+    return img
+
+
 def render(st, gps, host):
+    if st.meter:
+        return render_meter(st, host)
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
     # title: hostname (green), app name (red), nick + clock
@@ -692,7 +913,7 @@ def render(st, gps, host):
     d.text((W - 3 - F_MONO.getlength(cnt), y), cnt, font=F_MONO, fill=AMBER)
     # hint bar (black on green, as the terminal's status bar)
     d.rectangle((0, H - 11, W, H), fill=GREEN)
-    hint = "Enter send  Tab pos now  Fn+F/X scroll  /help  Esc x2 quit"
+    hint = "Fn+F/X history  Fn+L/M scroll  Tab pos  /help  Esc x2 quit"
     d.text((3, H - 11), hint, font=F_SMALL, fill=(0, 0, 0))
     alarm = st.fatal or (st.batt["msg"] if st.batt["level"] == "off" else "")
     msg = alarm or (st.toast if st.toast and now() < st.toast_until else "")
@@ -762,6 +983,10 @@ class App:
         self.beacon_now = False
         self.hdr_since = 0.0
         self.radio_checked = 0.0
+        self.fn_down = False
+        self.fn_t = 0.0
+        self.longtx_now = False
+        self.txing = False
 
     def mark(self):
         self.dirty.set()
@@ -812,19 +1037,48 @@ class App:
             self.mark()
             return False
 
-    async def transmit(self, text, retry=True):
+    async def transmit(self, text, retry=True, frame=None):
+        self.txing = True
+        try:
+            return await self._transmit(text, retry, frame)
+        finally:
+            self.txing = False
+
+    async def _transmit(self, text, retry=True, frame=None):
         st, r = self.st, self.radio
         if not self.check_radio():
             st.add(RED, "TX failed: " + text[:30])
             return False
-        frame = encode(text, st.nick)
+        if frame is None:
+            frame = encode(text, st.nick)
         air = airtime_s(len(frame))
         if st.duty_used() + air > DUTY * 3600:
             st.say("Duty cycle limit (10%/h): try later")
             return False
-        t0 = now()
-        while r.receiving() and now() - t0 < 6:      # don't talk over an incoming frame
-            await asyncio.sleep(0.05)
+        if st.cca:
+            tries = 0
+            while True:
+                why = await self.channel_busy()
+                if not why:
+                    break
+                st.busy += 1
+                tries += 1
+                if tries >= CCA_TRIES:
+                    st.cca_note = ""
+                    st.add(RED, "%s not sent (channel busy %d times: %s): %s"
+                           % (time.strftime("%H:%M"), CCA_TRIES, why, text[:40]))
+                    r.start_rx()
+                    return False
+                wait = random.uniform(*CCA_BACKOFF)
+                st.cca_note = "channel busy (%s), check %d/%d in %.1f s" % (why, tries + 1, CCA_TRIES, wait)
+                st.say(st.cca_note, wait)
+                self.mark()
+                await self.wait_rx(wait)
+            st.cca_note = ""
+        else:
+            t0 = now()
+            while r.receiving() and now() - t0 < 6:  # don't talk over an incoming frame
+                await asyncio.sleep(0.05)
         r.start_tx(frame)
         t0 = now()
         ok = False
@@ -836,7 +1090,7 @@ class App:
         r.start_rx()
         if not ok:
             if retry and self.check_radio(force=True):
-                return await self.transmit(text, retry=False)
+                return await self._transmit(text, retry=False, frame=frame)
             st.add(RED, "TX failed: " + text[:30])
             return False
         st.txlog.append((t0, air))
@@ -846,6 +1100,8 @@ class App:
     def handle_rx(self, ev):
         st = self.st
         clock = time.strftime("%H:%M")
+        if st.meter:
+            st.meter.lastrx = (time.strftime("%H:%M:%S"), ev["event"], ev["rssi"], ev.get("snr"))
         if ev["event"] != "RX":
             st.bad += 1
             st.add(AMBER, "%s %s error %.0f dBm" % (clock, "CRC" if ev["event"] == "CRC" else "header", ev["rssi"]))
@@ -853,6 +1109,17 @@ class App:
             return
         st.rx += 1
         st.last_rssi = ev["rssi"]
+        data = ev["data"]
+        if data[:4] == b"LTXR":                   # long-TX burst from a station
+            who = clean(data[4:]) or "?"
+            st.add(GREEN, "%s long TX from %s %.0fdBm SNR %.1fdB" % (clock, who, ev["rssi"], ev["snr"]))
+            self.log.add({"kind": "longtx_rx", "nick": who, "rssi": ev["rssi"], "snr": ev["snr"]})
+            if st.meter:
+                st.meter.result = (ev["rssi"], ev["snr"], who)
+                st.meter.until = max(st.meter.until, now() + 4)
+            return
+        if data[:4] == b"LTX\x01":               # someone else's long-TX request: not chat
+            return
         nick, body, reply = decode(ev["data"])
         text = clean(body)
         sig = " %.0fdBm" % ev["rssi"]
@@ -874,6 +1141,133 @@ class App:
             line += " (reply)"
         st.add(WHITE, line)
         self.log.add({"kind": "rx", "nick": nick, "text": text, "reply": reply, "rssi": ev["rssi"], "snr": ev["snr"]})
+
+    # ---- channel check
+    async def wait_rx(self, secs):
+        """Sleep, but keep taking frames off the radio meanwhile."""
+        end = now() + secs
+        while now() < end:
+            ev = self.radio.poll_rx()
+            if ev:
+                self.handle_rx(ev)
+                self.mark()
+            await asyncio.sleep(0.05)
+
+    def sample_floor(self):
+        st = self.st
+        if now() - st.floor_t < FLOOR_EVERY or self.txing or self.radio.receiving():
+            return
+        st.floor_t = now()
+        try:
+            st.floor_buf.append(self.radio.rssi_inst())
+        except Exception:
+            pass
+
+    async def channel_busy(self):
+        """Why the channel is busy, or "" if clear (radio then in standby, ready to send)."""
+        st, r = self.st, self.radio
+        if r.receiving():
+            return "frame arriving"
+        if r.dio1():
+            return "frame just received"
+        nf = st.noise_floor()
+        if nf is not None:
+            hits, peak = 0, -200.0
+            for _ in range(CCA_SAMPLES):
+                v = r.rssi_inst()
+                peak = max(peak, v)
+                if v > nf + st.ccam:
+                    hits += 1
+                await asyncio.sleep(0.01)
+            if hits >= CCA_MIN_HITS:
+                return "signal %.0f dBm, floor %.0f" % (peak, nf)
+        r.start_cad()
+        t0 = now()
+        irq = 0
+        while now() - t0 < 0.5:
+            await asyncio.sleep(0.005)
+            irq = r.irq()
+            if irq & SX1262.CAD_DONE:
+                break
+        r.clear_irq()
+        if irq & SX1262.CAD_DET:
+            r.start_rx()
+            return "LoRa activity (CAD)"
+        if not irq & SX1262.CAD_DONE:
+            r.start_rx()
+            return "CAD did not finish"
+        return ""
+
+    # ---- long-TX antenna test
+    def longtx_key(self):
+        try:
+            with open(LONGTX_KEY) as f:
+                return bytes.fromhex(f.read().strip())
+        except (OSError, ValueError):
+            return None
+
+    def start_longtx(self, dur=None):
+        if dur:
+            self.st.longtx_dur = dur
+        if not self.longtx_key():
+            self.st.say("No long-TX key: %s" % LONGTX_KEY.replace(HOME, "~"), 5)
+            return
+        if self.st.meter and self.st.meter.phase == "send":
+            return
+        self.longtx_now = True
+
+    async def do_longtx(self):
+        st = self.st
+        key = self.longtx_key()
+        st.meter = m = Meter()
+        m.base = st.noise_floor()      # comb scale: from the floor before the request
+        self.mark()
+        dur = st.longtx_dur
+        m.dur = dur
+        m.until = now() + dur + LONGTX_EXTRA
+        head = b"LTX\x02" + int(time.time()).to_bytes(4, "big") + bytes([dur])
+        frame = head + hmac.new(key, head, hashlib.sha256).digest()[:8]
+        if await self.transmit("long TX request", frame=frame):
+            m.phase = "listen"
+            m.note = time.strftime("%H:%M:%S")
+            m.start = now()
+            m.until = now() + dur + LONGTX_AFTER
+            self.log.add({"kind": "longtx_req", "dur": dur})
+        else:
+            m.phase = "failed"
+            m.note = "request not sent (duty limit or radio)"
+            m.until = now() + 3
+
+    def toggle_watch(self):
+        """Fn+1 / /meter: signal view without asking for a burst; same key again = back."""
+        st = self.st
+        if st.meter:
+            if st.meter.phase in ("watch", "listen", "failed"):
+                st.meter = None
+        else:
+            st.meter = m = Meter()
+            m.phase = "watch"
+            m.base = st.noise_floor()
+            m.until = float("inf")
+        self.mark()
+
+    def meter_tick(self):
+        """While the meter view is open: one RSSI reading per radio-loop pass (~20 ms)."""
+        st, m = self.st, self.st.meter
+        if not self.txing:
+            try:
+                m.add(self.radio.rssi_inst())
+            except Exception:
+                pass
+        t = now()
+        if m.phase == "listen" and not m.result and m.signal():
+            m.until = min(max(m.until, t + 1.5), m.start + m.dur + LONGTX_EXTRA)
+        if t >= m.until:
+            if m.phase == "listen" and not m.result:
+                st.add(AMBER, time.strftime("%H:%M ") + "long TX: no burst received (max %s dBm, floor %s)"
+                       % (d3(m.max), d3(m.floor())))
+            st.meter = None
+            self.mark()
 
     def beacon_due(self):
         st, g = self.st, self.gps
@@ -925,7 +1319,12 @@ class App:
                     self.mark()
             else:
                 self.hdr_since = 0.0
-            if self.queue:
+            if self.longtx_now:
+                self.longtx_now = False
+                await self.do_longtx()
+            elif st.meter:
+                self.meter_tick()
+            elif self.queue:
                 text = self.queue.pop(0)
                 if await self.transmit(text):
                     st.add(GREEN, "%s [%s] %s" % (time.strftime("%H:%M"), st.nick, text))
@@ -963,6 +1362,7 @@ class App:
                 else:
                     st.next_poke = now() + min(st.poke, 60)   # duty limit / radio trouble: retry
                 self.mark()
+            self.sample_floor()
             self.track_point()
             await asyncio.sleep(0.02)
 
@@ -975,6 +1375,10 @@ class App:
                       "/nick NAME  nickname, now %s" % st.nick,
                       "/power DBM  TX power -9..22, now %+d" % st.power,
                       "/beacon on|off  position beacons, now %s" % ("on" if st.beacon else "off"),
+                      "Fn+F / Fn+X  previous / next sent line;  Fn+L / Fn+M  scroll messages",
+                      "Fn+1 or /meter  signal view on/off (no request sent)",
+                      "Fn+Tab or /longtx [N]  ask ct154 for an N s burst (5-30, default 5), live meter",
+                      "/cca [on|off|N]  channel check before sending, now %s %d dB" % ("on" if st.cca else "off", st.ccam),
                       "/poke on|off|N  '!poke' every N s (%d-3600, on = %d), now %s"
                       % (POKE_MIN, POKE_DEFAULT, ("%d s" % st.poke) if st.poke else "off"),
                       "Beacons only with a GPS fix: every 60 s moving, 10 min still",
@@ -1008,6 +1412,42 @@ class App:
             st.beacon = arg == "on"
             st.save()
             st.add(AMBER, "Position beacons " + arg)
+        elif cmd == "/meter":
+            self.toggle_watch()
+        elif cmd == "/longtx":
+            if arg:
+                try:
+                    dur = int(arg)
+                except ValueError:
+                    dur = 0
+                if not 5 <= dur <= 30:
+                    st.say("Use /longtx or /longtx N (5-30 s)")
+                    return
+                self.start_longtx(dur)
+            else:
+                self.start_longtx(LONGTX_DEF)
+        elif cmd == "/cca":
+            if arg in ("on", "off"):
+                st.cca = arg == "on"
+            elif arg:
+                try:
+                    mg = int(arg)
+                except ValueError:
+                    mg = 0
+                if not 2 <= mg <= 30:
+                    st.say("Use /cca, /cca on, /cca off or /cca N (margin 2-30 dB)")
+                    return
+                st.ccam = mg
+            if arg:
+                st.save()
+            nf = st.noise_floor()
+            try:
+                cur = "%.1f" % self.radio.rssi_inst()
+            except Exception:
+                cur = "?"
+            st.add(AMBER, "Channel check %s, margin %d dB, floor %s, now %s dBm, busy %d"
+                   % ("ON" if st.cca else "OFF", st.ccam, "%.1f dBm" % nf if nf is not None else "not known yet",
+                      cur, st.busy))
         elif cmd == "/poke":
             if arg == "off":
                 st.poke = 0
@@ -1038,6 +1478,13 @@ class App:
             return
         if name in MODIFIERS:
             return
+        if st.meter and name == "ESC":           # leave the meter view, not the app
+            st.meter = None
+            self.mark()
+            return
+        if name == "F1":                         # Fn+1: signal view on/off
+            self.toggle_watch()
+            return
         if name == "ESC":
             if now() - self.esc_t < 2:
                 self.quit.set()
@@ -1046,6 +1493,7 @@ class App:
                 st.say("Press Esc again to quit", 2)
         elif name == "ENTER":
             text = st.compose.strip()
+            st.remember(text)
             if text.startswith("/"):
                 self.command(text)
                 st.compose = ""
@@ -1056,21 +1504,41 @@ class App:
                     self.queue.append(text)
                     st.compose, st.scroll = "", 0
         elif name == "TAB":
-            self.beacon_now = True
+            if self.fn_down or now() - self.fn_t < 3:     # Fn+Tab (Fn held, or tapped just before)
+                self.fn_t = 0.0
+                self.start_longtx()
+            else:
+                self.beacon_now = True
         elif name in ("BACKSPACE", "DELETE"):
             st.compose = st.compose[:-1]
-        elif name == "UP":
-            st.scroll += 1
-        elif name == "DOWN":
-            st.scroll = max(0, st.scroll - 1)
-        elif name == "PAGEUP":
+            st.hist_i = None
+        elif name == "UP":                              # Fn+F: previous sent line
+            if st.hist:
+                if st.hist_i is None:
+                    st.hist_draft, st.hist_i = st.compose, len(st.hist) - 1
+                else:
+                    st.hist_i = max(0, st.hist_i - 1)
+                st.compose = st.hist[st.hist_i]
+        elif name == "DOWN":                            # Fn+X: next, then back to the draft
+            if st.hist_i is not None:
+                st.hist_i += 1
+                if st.hist_i >= len(st.hist):
+                    st.compose, st.hist_i = st.hist_draft, None
+                else:
+                    st.compose = st.hist[st.hist_i]
+        elif name == "PAGEUP":                          # Fn+L
             st.scroll += 6
-        elif name == "PAGEDOWN":
+        elif name == "PAGEDOWN":                        # Fn+M
             st.scroll = max(0, st.scroll - 6)
+        elif name == "HOME":                            # Fn+K: oldest
+            st.scroll = 10 ** 6
+        elif name == "END":                             # Fn+N: newest
+            st.scroll = 0
         else:
             ch = SYM_CHAR.get(code) if code in SYM_CHAR else key_char(name, self.shift)
             if ch is not None and len(st.compose) < (200 if st.compose.startswith("/") else MAX_MSG):
                 st.compose += ch
+                st.hist_i = None
         self.mark()
 
     async def kbd_loop(self):
@@ -1090,7 +1558,11 @@ class App:
                 if n in ("LEFTSHIFT", "RIGHTSHIFT"):
                     self.shift = ev.value != 0
                     continue
-                if ev.value in (1, 2):
+                if n == "DVD":                              # Fn
+                    self.fn_down = ev.value != 0
+                    if ev.value == 1:
+                        self.fn_t = now()
+                if ev.value in (1, 2) and not (n == "F1" and ev.value == 2):   # no auto-repeat toggling
                     await self.on_key(n, ev.code)
                 if self.quit.is_set():
                     break
@@ -1103,11 +1575,12 @@ class App:
     async def render_loop(self):
         last = 0.0
         while not self.quit.is_set():
-            try:
-                await asyncio.wait_for(self.dirty.wait(), timeout=1.0)
-            except asyncio.TimeoutError:
-                pass
-            if not self.dirty.is_set() and now() - last < 5:
+            if not self.st.meter:                   # meter view: draw continuously (~25/s)
+                try:
+                    await asyncio.wait_for(self.dirty.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    pass
+            if not self.dirty.is_set() and now() - last < 5 and not self.st.meter:
                 continue
             self.dirty.clear()
             last = now()
@@ -1125,7 +1598,7 @@ class App:
                     st.batt_warned = 0.0
             self.fb.seek(0)
             self.fb.write(to_rgb565(render(self.st, self.gps, self.host)))
-            await asyncio.sleep(0.03)
+            await asyncio.sleep(0.015 if self.st.meter else 0.03)
 
     async def run(self):
         loop = asyncio.get_running_loop()

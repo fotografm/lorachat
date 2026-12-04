@@ -16,6 +16,7 @@ Copyright (c) 2026 fotografm. MIT License, see LICENSE.
 import asyncio
 import datetime
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -37,6 +38,16 @@ LANDING_PORT = int(os.environ.get("LORACHAT_LANDING_PORT", "80"))
 MAP_PORT = int(os.environ.get("LORACHAT_MAP_PORT", "8081"))
 CHAT_PORT = int(os.environ.get("LORACHAT_CHAT_PORT", "8082"))
 HISTORY = 400            # events sent to a new chat page
+
+# Long-TX test: a Cardputer asks for a burst to align its antenna. Hidden frame:
+#   v2: "LTX" 0x02 + u32 time + u8 seconds (5-30) + 8 byte code  (17 bytes)
+#   v1: "LTX" 0x01 + u32 time + 8 byte code = 5 s                 (16 bytes)
+# code = HMAC-SHA256(shared secret, everything before it)[:8].
+LONGTX_KEY = os.environ.get("LORACHAT_LONGTX_KEY", "/etc/lorachat/longtx.key")
+LONGTX_WINDOW = int(os.environ.get("LORACHAT_LONGTX_WINDOW", "7200"))   # s, Cardputer clock may drift
+LONGTX_SYMBOL_S = 0.032768   # one SF12/125 kHz symbol; the burst = this many preamble symbols
+LONGTX_GAP = 20          # s, at least this long after the end of a burst
+LONGTX_DUTY_MAX_MS = 288000   # no burst when more than 8 % of the hour is already used
 
 MAX_NICK, MAX_MSG, MAX_REPLY_MSG = 10, 116, 107
 
@@ -191,6 +202,9 @@ class Service:
         self.pty_in_use = False
         self.capture = None                     # screen output of a command from the web chat
         self.meter_ws = set()                   # chat pages with the live signal meter open
+        self.longtx_used = {}                   # request times already served (no replays)
+        self.longtx_last = 0.0
+        self.longtx_last_dur = 0
         for e in recent_events(2000):
             self.remember(e)
 
@@ -441,6 +455,14 @@ class Service:
                 frame = bytes.fromhex(hx)
             except ValueError:
                 return
+            if kind == "RX" and ((len(frame) == 16 and frame[:4] == b"LTX\x01") or
+                                 (len(frame) == 17 and frame[:4] == b"LTX\x02")):
+                self.longtx_request(frame, ev, now)
+                return
+            if kind == "TX" and frame[:4] == b"LTXR":
+                ev.update(kind="longtx", what="burst", nick=self.state.get("nick", ""))
+                self.record(ev)
+                return
             nick, body, reply = decode(frame)
             ev["text"] = clean(body)
             if nick is None:
@@ -461,6 +483,52 @@ class Service:
             ev = dict(base, kind="bad", what=f[2], rssi=float(f[3]) if f[3] else None, len=int(f[4] or 0))
             self.state["bad"] += 1
             self.record(ev)
+
+    # ---- long-TX test burst for a Cardputer
+    def longtx_key(self):
+        try:
+            with open(LONGTX_KEY) as f:
+                return bytes.fromhex(f.read().strip())
+        except (OSError, ValueError):
+            return None
+
+    def longtx_request(self, frame, ev, now):
+        """Check a long-TX request and, if it is good, have the Heltec send the burst."""
+        ts = int.from_bytes(frame[4:8], "big")
+        n = 8 if frame[3] == 1 else 9                  # signed part
+        dur = 5 if frame[3] == 1 else frame[8]
+        ev.update(kind="longtx", what="request", skew=int(ts - now), dur=dur)   # skew: sender clock minus ours
+        key = self.longtx_key()
+        why = None
+        if not key:
+            why = "no key on this station (%s)" % LONGTX_KEY
+        elif not hmac.compare_digest(hmac.new(key, frame[:n], hashlib.sha256).digest()[:8], frame[n:n + 8]):
+            why = "wrong code"
+        elif not 5 <= dur <= 30:
+            why = "length %d s not allowed (5-30)" % dur
+        elif abs(now - ts) > LONGTX_WINDOW:
+            why = "sender clock off by %d min" % round((ts - now) / 60)
+        elif ts in self.longtx_used:
+            why = "repeated request"
+        elif now - self.longtx_last < self.longtx_last_dur + LONGTX_GAP:
+            why = "too soon, wait %d s" % (self.longtx_last_dur + LONGTX_GAP - (now - self.longtx_last) + 1)
+        elif self.state.get("duty_ms", 0) + dur * 1000 > LONGTX_DUTY_MAX_MS:
+            why = "duty cycle: would pass 8 % of the hour"
+        elif not self.ser:
+            why = "Heltec not connected"
+        if why:
+            ev.update(ok=False, result=why)
+            log.info("long TX request refused: %s", why)
+        else:
+            self.longtx_used = {t: v for t, v in self.longtx_used.items() if now - v < 2 * LONGTX_WINDOW}
+            self.longtx_used[ts] = now
+            self.longtx_last = now
+            self.longtx_last_dur = dur
+            burst = b"LTXR" + (self.state.get("nick") or HOST).encode("ascii", "replace")[:10]
+            self.osc("lc;L=%d;%s" % (round(dur / LONGTX_SYMBOL_S), burst.hex()))
+            ev.update(ok=True, result="burst queued")
+            log.info("long TX request accepted (clock skew %d s)", ev["skew"])
+        self.record(ev)
 
     def record(self, ev):
         append_event(ev)

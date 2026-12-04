@@ -95,6 +95,8 @@ struct Pending {                 // a frame waiting for a clear channel
   String text, line;             // line = typing line to restore if it is given up
   bool hasReply = false, fromKeyboard = false;
   uint32_t replyId = 0;
+  bool raw = false;              // not a chat message (long-TX burst for antenna tests)
+  uint16_t preamble = 0;         // preamble symbols for this frame, 0 = normal (PREAMBLE)
   int tries = 0;
   uint32_t nextTry = 0;
 };
@@ -161,6 +163,9 @@ int hexVal(char c) {
 //   lcx;ST;hextext                                   status bar text
 //   lcx;M;rssi;millis                                instantaneous RSSI, every 20 ms,
 //                                                    only while the service renews lc;M=1
+// Host -> Heltec (OSC) also: lc;L=<preamble symbols>;<hex frame>  send a raw frame
+// with a long preamble (long-TX test burst; at SF12 one symbol = 32.8 ms, so
+// 153 symbols = about 5 s, 916 = 30 s; limit 1000)
 void apc(const String &body) {
   if (!machine) return;
   Serial.print("\e_lcx;"); Serial.print(body); Serial.print("\e\\");
@@ -621,6 +626,7 @@ void sendRaw(const String &text, bool hasReply, uint32_t replyId, bool fromKeybo
   memcpy(pend.buf, buf, n);
   pend.n = n; pend.text = text; pend.hasReply = hasReply; pend.replyId = replyId;
   pend.fromKeyboard = fromKeyboard; pend.line = fromKeyboard ? input : String("");
+  pend.raw = false; pend.preamble = 0;
   pend.tries = 0; pend.nextTry = millis(); pend.active = true;
   if (fromKeyboard) input = "";
   serviceTx();                                 // clear channel: sends at once
@@ -639,6 +645,7 @@ bool dutyOk(size_t n) {
 
 void giveUp(const String &why) {
   pend.active = false;
+  if (pend.raw) { info("Long TX not sent (" + why + ")"); setStatus("Long TX not sent: " + why); return; }
   if (pend.fromKeyboard && input.length() == 0) input = pend.line;
   info("Not sent (" + why + "): " + pend.text);
   setStatus("Not sent: " + why);
@@ -668,7 +675,12 @@ void serviceTx() {
 
 void transmitPending() {
   pend.active = false;
-  if (!dutyOk(pend.n)) { if (pend.fromKeyboard && input.length() == 0) input = pend.line; return; }
+  if (pend.preamble) radio.setPreambleLength(pend.preamble);   // getTimeOnAir counts it too
+  if (!dutyOk(pend.n)) {
+    if (pend.preamble) radio.setPreambleLength(PREAMBLE);
+    if (pend.fromKeyboard && input.length() == 0) input = pend.line;
+    return;
+  }
   uint32_t air = radio.getTimeOnAir(pend.n) / 1000;
   setStatus("Sending... " + String(air / 1000.0, 1) + " s on air");
   radio.clearDio1Action();
@@ -677,6 +689,7 @@ void transmitPending() {
   int st = radio.transmit(pend.buf, pend.n);
   uint32_t dt = millis() - t0;
   heltec_led(0);
+  if (pend.preamble) radio.setPreambleLength(PREAMBLE);
   startRx();
   if (st != RADIOLIB_ERR_NONE) {
     if (pend.fromKeyboard && input.length() == 0) input = pend.line;
@@ -687,6 +700,12 @@ void transmitPending() {
   txlogPos = (txlogPos + 1) % TXLOG;
   txCount++;
   apc("TX;" + String(dt) + ";" + hexOf(pend.buf, pend.n));
+  if (pend.raw) {
+    status = "Long TX sent, " + String(dt / 1000.0, 1) + " s on air";
+    info(status);
+    apc("ST;" + hexOf((const uint8_t *)status.c_str(), status.length()));
+    return;
+  }
   Msg m; m.kind = 1; m.nick = nick; m.text = pend.text; m.t = t0 / 1000;
   m.hasReply = pend.hasReply; m.replyId = pend.replyId;
   String tries = pend.tries ? ", after " + String(pend.tries) + " busy check" + (pend.tries > 1 ? "s" : "") : "";
@@ -791,6 +810,24 @@ void oscCommand(const String &s) {
   if (s == "lc;M=1") { meterUntil = millis() + METER_LEASE; if (!meterUntil) meterUntil = 1; return; }
   if (s == "lc;M=0") { meterUntil = 0; return; }
   if (s == "lc;Q") { hello(); return; }
+  if (s.startsWith("lc;L=")) {               // lc;L=<preamble>;<hex frame>  long-TX burst (from the service)
+    int semi = s.indexOf(';', 5);
+    if (semi < 0) return;
+    long pre = s.substring(5, semi).toInt();
+    String hx = s.substring(semi + 1);
+    if (pre < 8 || pre > 1000 || hx.length() < 2 || hx.length() % 2 || hx.length() / 2 > sizeof pend.buf) { setStatus("Bad long TX request"); return; }
+    if (pend.active) { setStatus("Long TX refused: another frame is waiting to be sent"); return; }
+    for (size_t i = 0; i < hx.length() / 2; i++) {
+      int a = hexVal(hx[2 * i]), b = hexVal(hx[2 * i + 1]);
+      if (a < 0 || b < 0) { setStatus("Bad long TX request"); return; }
+      pend.buf[i] = a * 16 + b;
+    }
+    pend.n = hx.length() / 2;
+    pend.text = ""; pend.line = ""; pend.hasReply = false; pend.replyId = 0; pend.fromKeyboard = false;
+    pend.raw = true; pend.preamble = pre; pend.tries = 0; pend.nextTry = millis(); pend.active = true;
+    info("Long TX requested: " + String(pre) + " preamble symbols");
+    return;
+  }
   if (s.startsWith("lc;S=")) {               // lc;S=<8 hex reply id or ->;<hex text>  (from the service)
     int semi = s.indexOf(';', 5);
     if (semi < 0) return;
