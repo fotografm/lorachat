@@ -12,6 +12,16 @@
  * Serial (115200) draws a VT100 screen: messages on top, typing at the bottom.
  * Use: picocom -b 115200 /dev/ttyUSB0      (quit: Ctrl+A Ctrl+X)
  *
+ * Channel check before every transmission (listen before talk). The channel
+ * is busy if any of these is true:
+ *   1. a frame is arriving (valid header, not finished)
+ *   2. energy: the instantaneous RSSI in the 125 kHz channel is above the
+ *      noise floor + margin - catches any kind of signal (Meshtastic, MeshCore,
+ *      LoRaWAN, FSK, ...), as long as it is above the noise
+ *   3. CAD: the SX1262 detects LoRa at our SF12/125 kHz, also below the noise
+ * Busy: wait a random 1-5 s and check again, up to 8 checks, then give up
+ * (the text goes back to the typing line). /cca shows and sets it.
+ *
  * Needs (installed separately, not part of this repository):
  *   Heltec_ESP32_LoRa_v3 0.9.2 (MIT, Rop Gonggrijp), RadioLib 6.6.0 (MIT,
  *   Jan Gromes), HotButton (MIT), ThingPulse SSD1306 OLED driver (MIT),
@@ -39,6 +49,16 @@
 #define DEFAULT_POWER    -9      // dBm, low for desk tests; /power changes it
 #define DUTY_PERMILLE    100     // 10 % per hour, as the M5 app
 
+// ---- channel check before TX ----
+#define CCA_SAMPLES      8       // RSSI samples per check, 10 ms apart
+#define CCA_MIN_HITS     3       // samples above the threshold that make it busy
+#define CCA_MARGIN_DB    6       // default: busy above noise floor + 6 dB (/cca N)
+#define CCA_TRIES        8       // checks before giving up
+#define CCA_BACKOFF_MIN  1000    // random wait between checks, ms
+#define CCA_BACKOFF_MAX  5000
+#define FLOOR_N          100     // noise floor window: one sample per 300 ms = 30 s
+#define FLOOR_EVERY      300
+
 // ---- protocol limits (lora_chat_protocol.hpp) ----
 static const size_t RADIO_PAYLOAD = 127;
 static const size_t MAX_NICK      = 10;
@@ -57,6 +77,24 @@ float lastRssi = 0, lastSnr = 0;
 bool haveLast = false;
 long clockOffset = -1;           // seconds; -1 = show uptime
 bool machine = false;            // machine side channel on (set by the lorachat service)
+
+// channel check
+bool ccaOn = true;
+int ccaMargin = CCA_MARGIN_DB;
+float floorBuf[FLOOR_N];
+int floorLen = 0, floorPos = 0;
+uint32_t busyCount = 0;          // checks that found the channel busy
+struct Pending {                 // a frame waiting for a clear channel
+  bool active = false;
+  uint8_t buf[127];
+  size_t n = 0;
+  String text, line;             // line = typing line to restore if it is given up
+  bool hasReply = false, fromKeyboard = false;
+  uint32_t replyId = 0;
+  int tries = 0;
+  uint32_t nextTry = 0;
+};
+Pending pend;
 
 struct Msg {
   uint16_t num;
@@ -252,8 +290,9 @@ void placeCursor() {
   Serial.print(BRIGHT);
 }
 
+float noiseFloor();
 void drawDivider() {
-  char b[160];
+  char b[200];
   uint32_t used = dutyUsedMs();
   if (haveLast)
     snprintf(b, sizeof b, "-- %.3f SF%d/%dk %ddBm -- duty %.1f%% -- last %.0fdBm %.1fdB -- rx %lu tx %lu bad %lu ",
@@ -264,6 +303,8 @@ void drawDivider() {
              FREQUENCY, SPREADING_FACTOR, (int)BANDWIDTH, txPower, used / 36000.0,
              (unsigned long)rxCount, (unsigned long)txCount, (unsigned long)(crcCount + lostCount + hdrErrCount));
   String s(b);
+  float nf = noiseFloor();
+  if (!isnan(nf)) s += "floor " + String(nf, 0) + "dBm" + (ccaOn ? " " : " cca off ");
   while ((int)s.length() < cols) s += '-';
   at(dividerRow(), 1);
   Serial.print(DIM); Serial.print(s.substring(0, cols));
@@ -427,6 +468,59 @@ void pollRadio() {
   }
 }
 
+// Noise floor: 20th percentile of the instantaneous RSSI over the last 30 s,
+// sampled only while no frame is arriving, so signals don't pull it up much.
+void sampleFloor() {
+  static uint32_t last = 0;
+  if (millis() - last < FLOOR_EVERY || rxFlag || headerSeenAt) return;
+  last = millis();
+  floorBuf[floorPos] = radio.getRSSI(false);
+  floorPos = (floorPos + 1) % FLOOR_N;
+  if (floorLen < FLOOR_N) floorLen++;
+}
+
+float noiseFloor() {
+  if (floorLen < 10) return NAN;               // not enough samples yet (3 s after start)
+  float t[FLOOR_N];
+  for (int i = 0; i < floorLen; i++) t[i] = floorBuf[i];
+  for (int i = 1; i < floorLen; i++) {         // insertion sort, 100 values at most
+    float v = t[i]; int j = i - 1;
+    while (j >= 0 && t[j] > v) { t[j + 1] = t[j]; j--; }
+    t[j + 1] = v;
+  }
+  return t[floorLen / 5];
+}
+
+// Returns why the channel is busy, or "" if it is clear. When clear, the radio
+// is left in standby after CAD, ready to transmit; when busy it is receiving.
+String channelBusy() {
+  // 1. a frame is arriving right now
+  uint16_t irq = radio.getIrqStatus();
+  if ((irq & RADIOLIB_SX126X_IRQ_HEADER_VALID) && !(irq & RADIOLIB_SX126X_IRQ_RX_DONE)) return "frame arriving";
+  if (rxFlag) return "frame just received";
+  // 2. energy: any kind of signal in our 125 kHz channel
+  float nf = noiseFloor();
+  if (!isnan(nf)) {
+    float thr = nf + ccaMargin, peak = -200;
+    int hits = 0;
+    for (int i = 0; i < CCA_SAMPLES; i++) {
+      float r = radio.getRSSI(false);
+      if (r > peak) peak = r;
+      if (r > thr) hits++;
+      delay(10);
+    }
+    if (hits >= CCA_MIN_HITS)
+      return "signal " + String(peak, 0) + " dBm, floor " + String(nf, 0);
+  }
+  // 3. CAD: LoRa at SF12/125 kHz, also below the noise floor
+  radio.clearDio1Action();                     // CAD uses DIO1 too
+  int st = radio.scanChannel();
+  rxFlag = false;
+  if (st == RADIOLIB_LORA_DETECTED) { startRx(); return "LoRa activity (CAD)"; }
+  if (st != RADIOLIB_CHANNEL_FREE) { startRx(); return "CAD failed (" + String(st) + ")"; }
+  return "";
+}
+
 void handleRx() {
   rxFlag = false;
   size_t len = radio.getPacketLength();
@@ -501,30 +595,81 @@ void sendRaw(const String &text, bool hasReply, uint32_t replyId, bool fromKeybo
   }
   for (size_t i = 0; i < text.length(); i++) buf[n++] = text[i];
 
+  if (!dutyOk(n)) return;
+  if (pend.active) { setStatus("Still waiting for a clear channel for the previous message"); return; }
+  memcpy(pend.buf, buf, n);
+  pend.n = n; pend.text = text; pend.hasReply = hasReply; pend.replyId = replyId;
+  pend.fromKeyboard = fromKeyboard; pend.line = fromKeyboard ? input : String("");
+  pend.tries = 0; pend.nextTry = millis(); pend.active = true;
+  if (fromKeyboard) input = "";
+  serviceTx();                                 // clear channel: sends at once
+}
+
+bool dutyOk(size_t n) {
   uint32_t air = radio.getTimeOnAir(n) / 1000;
   uint32_t budget = 3600000UL / 1000 * DUTY_PERMILLE;
   uint32_t used = dutyUsedMs();
   if (used + air > budget) {
     setStatus("Duty cycle limit (10%/h): wait, " + String((used + air - budget) / 1000 + 1) + " s of airtime over");
-    return;
+    return false;
   }
+  return true;
+}
+
+void giveUp(const String &why) {
+  pend.active = false;
+  if (pend.fromKeyboard && input.length() == 0) input = pend.line;
+  info("Not sent (" + why + "): " + pend.text);
+  setStatus("Not sent: " + why);
+  if (screenReady) drawInput();
+}
+
+// Called from loop(): check the channel when the pending frame is due, then
+// send it, or wait a random 1-5 s and try again.
+void serviceTx() {
+  if (!pend.active || (int32_t)(millis() - pend.nextTry) < 0) return;
+  if (ccaOn) {
+    String why = channelBusy();
+    if (why.length()) {
+      busyCount++;
+      pend.tries++;
+      if (pend.tries >= CCA_TRIES) { giveUp("channel busy " + String(CCA_TRIES) + " times (" + why + ")"); return; }
+      uint32_t wait = CCA_BACKOFF_MIN + esp_random() % (CCA_BACKOFF_MAX - CCA_BACKOFF_MIN);
+      pend.nextTry = millis() + wait;
+      setStatus("Channel busy: " + why + ". Check " + String(pend.tries + 1) + "/" + String(CCA_TRIES) +
+                " in " + String(wait / 1000.0, 1) + " s");
+      if (screenReady) drawInput();
+      return;
+    }
+  }
+  transmitPending();
+}
+
+void transmitPending() {
+  pend.active = false;
+  if (!dutyOk(pend.n)) { if (pend.fromKeyboard && input.length() == 0) input = pend.line; return; }
+  uint32_t air = radio.getTimeOnAir(pend.n) / 1000;
   setStatus("Sending... " + String(air / 1000.0, 1) + " s on air");
   radio.clearDio1Action();
   heltec_led(50);
   uint32_t t0 = millis();
-  int st = radio.transmit(buf, n);
+  int st = radio.transmit(pend.buf, pend.n);
   uint32_t dt = millis() - t0;
   heltec_led(0);
   startRx();
-  if (st != RADIOLIB_ERR_NONE) { setStatus("TX failed (" + String(st) + ")"); return; }
+  if (st != RADIOLIB_ERR_NONE) {
+    if (pend.fromKeyboard && input.length() == 0) input = pend.line;
+    setStatus("TX failed (" + String(st) + ")");
+    return;
+  }
   txlog[txlogPos] = {t0, dt};
   txlogPos = (txlogPos + 1) % TXLOG;
   txCount++;
-  apc("TX;" + String(dt) + ";" + hexOf(buf, n));
-  Msg m; m.kind = 1; m.nick = nick; m.text = text; m.t = t0 / 1000;
-  m.hasReply = hasReply; m.replyId = replyId;
-  if (fromKeyboard) input = "";
-  status = "Sent, " + String(dt / 1000.0, 1) + " s on air";
+  apc("TX;" + String(dt) + ";" + hexOf(pend.buf, pend.n));
+  Msg m; m.kind = 1; m.nick = nick; m.text = pend.text; m.t = t0 / 1000;
+  m.hasReply = pend.hasReply; m.replyId = pend.replyId;
+  String tries = pend.tries ? ", after " + String(pend.tries) + " busy check" + (pend.tries > 1 ? "s" : "") : "";
+  status = "Sent, " + String(dt / 1000.0, 1) + " s on air" + tries;
   apc("ST;" + hexOf((const uint8_t *)status.c_str(), status.length()));
   addMsg(m);
 }
@@ -537,6 +682,7 @@ void help() {
   info("/nick NAME  set nickname (1-10 printable ASCII), now: " + nick);
   info("/power DBM  TX power -9..22, now: " + String(txPower) + " dBm");
   info("/time HH:MM set clock (lorachat sets it from the computer)    /clear  clear messages");
+  info("/cca        channel check before TX: show;  /cca on|off;  /cca N  margin N dB above floor");
   info("Ctrl+L redraw (also after resizing)    Ctrl+U clear input line");
   info("/exit       leave lorachat (in plain picocom: Ctrl+A then Ctrl+X)");
 }
@@ -565,6 +711,19 @@ void command(String line) {
     int c = arg.indexOf(':');
     if (c < 1) { setStatus("Use /time HH:MM"); return; }
     setClock(arg.substring(0, c).toInt() % 24, arg.substring(c + 1).toInt() % 60, 0, false); setStatus("");
+  }
+  else if (cmd == "/cca") {
+    if (arg == "on" || arg == "off") { ccaOn = arg == "on"; prefs.putBool("cca", ccaOn); }
+    else if (arg.length()) {
+      int m = arg.toInt();
+      if (m < 2 || m > 30) { setStatus("Use /cca, /cca on, /cca off or /cca N (margin 2-30 dB)"); return; }
+      ccaMargin = m; prefs.putInt("ccam", m);
+    }
+    float nf = noiseFloor();
+    info("Channel check " + String(ccaOn ? "ON" : "OFF") + ", margin " + String(ccaMargin) + " dB, floor " +
+         (isnan(nf) ? String("not known yet") : String(nf, 1) + " dBm") + ", now " + String(radio.getRSSI(false), 1) +
+         " dBm, busy checks so far " + String(busyCount));
+    setStatus("");
   }
   else if (cmd == "/exit" || cmd == "/quit") {
     // The lorachat terminal program quits on the EXIT message; picocom can't be
@@ -697,6 +856,8 @@ void setup() {
   prefs.begin("lorachat", false);
   nick = prefs.getString("nick", "heltec");
   txPower = prefs.getInt("power", DEFAULT_POWER);
+  ccaOn = prefs.getBool("cca", true);
+  ccaMargin = prefs.getInt("ccam", CCA_MARGIN_DB);
 
   int st = radio.begin(FREQUENCY, BANDWIDTH, SPREADING_FACTOR, CODING_RATE, SYNC_WORD, txPower, PREAMBLE);
   if (st != RADIOLIB_ERR_NONE) {
@@ -718,6 +879,8 @@ void loop() {
   heltec_loop();
   if (rxFlag) handleRx();
   else pollRadio();
+  sampleFloor();
+  serviceTx();
   while (Serial.available()) handleChar((char)Serial.read());
   static uint32_t lastHello = 0;
   if (machine && millis() - lastHello > 10000) { lastHello = millis(); hello(); }

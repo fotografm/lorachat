@@ -39,6 +39,14 @@ body {
 #title .host { color: #66dd66; font-weight: bold; font-size: 18px; letter-spacing: 1px; padding: 0 6px; }
 #title .name { color: var(--red); font-weight: bold; padding: 0 6px 0 0; }
 #title .rest { background: var(--green); color: #000; flex: 1; padding: 1px 6px; overflow: hidden; text-overflow: ellipsis; }
+#mode {
+    background: var(--bg); color: var(--green); border: 1px solid var(--green);
+    font: inherit; font-weight: bold; padding: 1px 8px; margin: 0 6px; cursor: pointer; flex: none;
+}
+#mode.all { color: var(--amber); border-color: var(--amber); }
+#log.m5only .other { display: none; }
+.other { color: #9a9a9a; }
+.other .sub { color: #6a6a6a; }
 
 #log {
     flex: 1;
@@ -102,10 +110,10 @@ body {
 <body>
 
 <div id="title" class="bar">
-    <span class="host">{{HOST}}</span><span class="name">lorachat</span><span class="rest" id="titletext">LoRa simple chat ({{HOST}})</span>
+    <span class="host">{{HOST}}</span><span class="name">lorachat</span><span class="rest" id="titletext">LoRa simple chat ({{HOST}})</span><button id="mode" type="button">M5 chat only</button>
 </div>
 
-<div id="log"></div>
+<div id="log" class="m5only"></div>
 
 <div id="divider">--</div>
 <div id="inputrow">
@@ -125,6 +133,7 @@ const stLeft = document.getElementById('stleft');
 const stX = document.getElementById('stx');
 const stCount = document.getElementById('stcount');
 const MAP = `http://${h}:{{MAP_PORT}}/`;
+const modeEl = document.getElementById('mode');
 
 let ws = null;
 let state = {};
@@ -134,6 +143,10 @@ let replyTo = null;          // {id, num, nick, text}
 let lastDay = null;
 let statusText = '';
 let statusTimer = null;
+// "M5 chat only" hides frames without a valid M5 nickname header (other LoRa
+// traffic that happens to use sync word 0x34) and CRC/header/lost errors.
+let showAll = localStorage.getItem('lorachat-all') === '1';
+const PAGE_VER = '{{PAGE_VER}}';           // filled in by lorachatd when the page is served
 
 function esc(s) {
     return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -154,6 +167,21 @@ function add(html, cls, ev) {
     if (stick) logEl.scrollTop = logEl.scrollHeight;
 }
 
+function applyMode() {
+    logEl.classList.toggle('m5only', !showAll);
+    modeEl.classList.toggle('all', showAll);
+    modeEl.textContent = showAll ? 'All frames' : 'M5 chat only';
+    modeEl.title = showAll ? 'Showing every frame, also other LoRa traffic and damaged frames. Click to show only M5 chat.'
+                           : 'Showing only M5 LoRa app chat. Click to show every frame.';
+    logEl.scrollTop = logEl.scrollHeight;
+}
+modeEl.onclick = () => {
+    showAll = !showAll;
+    localStorage.setItem('lorachat-all', showAll ? '1' : '0');
+    applyMode();
+};
+applyMode();
+
 function showEvent(ev) {
     if (ev.date !== lastDay) {
         lastDay = ev.date;
@@ -162,7 +190,13 @@ function showEvent(ev) {
     if (ev.kind === 'bad') {
         const what = {CRC: 'CRC error, frame corrupted', HDR: 'Header error, frame heard but header damaged',
                       LOST: 'Lost frame, header received but packet never completed'}[ev.what] || ev.what;
-        add(`    ${esc(ev.time)} ${what}${ev.rssi != null ? ', ' + ev.rssi + ' dBm' : ''}`, 'info');
+        add(`    ${esc(ev.time)} ${what}${ev.rssi != null ? ', ' + ev.rssi + ' dBm' : ''}`, 'info other');
+        return;
+    }
+    if (ev.nick === '?') {                     // not M5 chat: no valid nickname header
+        let html = `     ${esc(ev.time)} &lt;?&gt; ${esc(ev.text)}`;
+        if (ev.rssi != null) html += `<div class="sub">${ev.rssi} dBm  SNR ${ev.snr} dB</div>`;
+        add(html, 'other');
         return;
     }
     num += 1;
@@ -196,7 +230,7 @@ function limit() { return replyTo ? 107 : 116; }
 function drawStatus() {
     let left = statusText;
     if (!left && replyTo) left = `Reply to #${replyTo.num} ${replyTo.nick}: ${replyTo.text}`;
-    if (!left) left = 'Enter=send   tap a message to reply';
+    if (!left) left = 'Enter=send   tap a message to reply   /help = commands';
     stLeft.textContent = left;
     stX.hidden = !replyTo;
     stCount.textContent = `${textEl.value.length}/${limit()}`;
@@ -231,6 +265,13 @@ function send() {
     const t = textEl.value.trim();
     if (!t || !ws || ws.readyState !== 1) return;
     if (!/^[\x20-\x7e]*$/.test(t)) { setStatus('Only plain ASCII characters can be sent (no umlauts or emoji)', 6000); return; }
+    if (t.startsWith('/')) {                   // firmware command, not a message
+        ws.send(JSON.stringify({type: 'send', text: t, reply: null}));
+        add(`&gt; ${esc(t)}`, 'info');
+        textEl.value = '';
+        setStatus('Command sent…', 4000);
+        return;
+    }
     ws.send(JSON.stringify({type: 'send', text: t, reply: replyTo ? replyTo.id : null}));
     sendEl.disabled = true;
     setStatus('Sending…');
@@ -250,6 +291,14 @@ function connect() {
     ws.onmessage = e => {
         const m = JSON.parse(e.data);
         if (m.type === 'hello') {
+            if (m.page && m.page !== PAGE_VER) {   // lorachatd has a newer version of this page
+                if (sessionStorage.getItem('lc_reload') !== m.page) {
+                    sessionStorage.setItem('lc_reload', m.page);
+                    location.reload();
+                    return;
+                }
+                setStatus('This page is out of date: close the tab and open it again', 0);
+            }
             logEl.innerHTML = ''; num = 0; byId = {}; lastDay = null;
             state = m.state;
             m.history.forEach(showEvent);
@@ -265,8 +314,13 @@ function connect() {
             state = m.state; drawDivider();
         } else if (m.type === 'status') {
             const t = m.text || '';
-            if (pendingText && !/^Sending/.test(t) && !/^Sent/.test(t)) { pendingText = null; sendEl.disabled = false; }
-            setStatus(t, /^Sending/.test(t) ? 0 : 8000);
+            const busy = /^(Sending|Channel busy)/.test(t);   // still on its way: keep waiting
+            if (pendingText && !busy && !/^Sent/.test(t)) { pendingText = null; sendEl.disabled = false; }
+            setStatus(t, busy ? 0 : 8000);
+        } else if (m.type === 'cmd') {
+            if (m.lines.length) m.lines.forEach(l => add('    ' + esc(l), 'info'));
+            else add('    (done)', 'info');
+            setStatus('', 0);
         }
     };
     ws.onclose = () => {
