@@ -528,7 +528,8 @@ use the Cap at a time. lorachat GPS refuses to start while the radio is busy.
 ### Screen
 
 ```
-CardputerZero lorachat (+) 14                    12:13   <- GPS icon: red no fix, green fix; satellites in view
+CardputerZero lorachat (+) 14      12:13 [###] 57%      <- GPS icon: red no fix, green fix; satellites in view;
+                                                            battery, see below
 GPS 9 sat 52.52001,13.40502                               <- satellites used in the fix
 beacon 11:06:12  +22dBm duty 0.4%  rx 3 tx 2
 11:02 <base> hello from the balcony -47dBm                <- received: white
@@ -537,6 +538,35 @@ beacon 11:06:12  +22dBm duty 0.4%  rx 3 tx 2
 > type here_                                       9/116
 Enter send  Tab pos now  Fn+F/X scroll  /help  Esc x2 quit
 ```
+
+### Battery gauge and clean shutdown
+
+Top right: a battery icon and the percentage from the Cardputer's fuel gauge
+(bq27220). Green above 20 %, amber 9-20 %, red at 8 % and below; an amber
+lightning bolt while charging.
+
+`install.sh` also installs **cz-batteryguard**, a small system service for
+the whole Cardputer (it runs whether lorachat GPS is open or not). Without it,
+an empty battery simply cuts the power with the system running.
+
+| Battery (on battery only) | What happens |
+|---|---|
+| 8 % (or 3.40 V) | warning: a red line in the chat, and a pop-up for 8 s every minute |
+| 5 % (or 3.30 V) | red box "Battery empty - shutting down in NN s", clean shutdown after 60 s |
+| charger plugged in during the countdown | shutdown cancelled |
+
+- A level must be seen on 3 readings in a row (1 minute, a reading every
+  20 s), so a voltage dip while transmitting cannot trigger it.
+- The voltage limits are a backstop: the gauge has to learn a new battery
+  over a few charge cycles before its percentage is reliable.
+- `poweroff` stops the system and makes the SD card safe, but does not
+  disconnect the battery: **slide the power switch off afterwards.**
+- While on battery, one line per minute goes to
+  `/var/log/cz-batteryguard.csv` (time, percent, volt, mA, status), to see how
+  the battery really drains. Messages: `journalctl -u cz-batteryguard`.
+- The service writes its state to `/run/cz-batteryguard.json`; lorachat GPS
+  reads the warnings from there.
+- Remove it: `install.sh --remove-batteryguard` (`--remove` removes only the app).
 
 ### Keys and commands
 
@@ -588,7 +618,9 @@ and says "radio was reset - set up again" instead of failing every send.
   buildings.
 - Measured on the battery gauge (bq27220, 1750 mAh): the Cap with the GPS on
   costs about **52 mA**, roughly 12 % of runtime (about 4 h 15 min without
-  it, 3 h 45 min with it; app open, Wi-Fi on).
+  it, 3 h 45 min with it; app open, Wi-Fi on). In real use (walking, GPS fix,
+  beacons every minute) one battery run lasted about 3 h (charge at the
+  start not recorded).
 - **On quit, lorachat GPS leaves the 5 V on**: the GPS keeps tracking, so the
   next start has a fix at once. This costs the ~52 mA above until the M5 LoRa
   or GPS app, LXMF Chat, a reboot or the power slider switches it off.
@@ -642,6 +674,7 @@ server/web/                                    landing, chat and map pages
 cardputer/lorachat_gps.py                      CardputerZero app
 cardputer/install.sh                           app installer
 cardputer/launcher/                            launcher wrapper, entry, icon
+cardputer/batteryguard/                        cz-batteryguard service (clean shutdown at 5 %)
 ```
 
 ## 11. Licence

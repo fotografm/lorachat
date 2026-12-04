@@ -1,0 +1,136 @@
+#!/usr/bin/python3
+"""cz-batteryguard - shut the CardputerZero down cleanly before the battery is empty.
+
+On 2026-12-04 the battery ran flat with the system running: no shutdown, the
+journal and the boot partition were left dirty. This service reads the bq27220
+fuel gauge every 20 s and, while running on battery:
+  - at WARN_PCT (or WARN_V) writes a warning to the state file and the journal
+  - at OFF_PCT  (or OFF_V)  counts down COUNTDOWN_S seconds and powers off,
+    unless a charger is plugged in meanwhile.
+Voltage is a backstop because the gauge has not learnt this battery yet
+(cycle count 0). A level must be seen on 3 readings in a row (1 minute), so a
+short load peak (LoRa transmit) cannot trigger it.
+
+The state is written to /run/cz-batteryguard.json for apps (lorachat GPS shows
+the warning). While on battery, one line per minute is appended to
+/var/log/cz-batteryguard.csv, to see later how the battery really drains.
+"""
+import json, os, subprocess, sys, time
+
+# CZB_* environment variables are for testing only (fake gauge folder, no poweroff)
+E = os.environ.get
+PS = E("CZB_PS", "/sys/class/power_supply/bq27220-0/")
+STATE = E("CZB_STATE", "/run/cz-batteryguard.json")
+CSV = E("CZB_CSV", "/var/log/cz-batteryguard.csv")
+DRY = bool(E("CZB_DRY"))
+WARN_PCT, OFF_PCT = 8, 5
+WARN_V, OFF_V = 3.40, 3.30
+EVERY_S, NEED, COUNTDOWN_S = float(E("CZB_EVERY", 20)), 3, int(E("CZB_COUNTDOWN", 60))
+
+
+def rd(name, default=None):
+    try:
+        with open(PS + name) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def reading():
+    pct = rd("capacity"); mv = rd("voltage_now"); ma = rd("current_now")
+    return {
+        "pct": int(pct) if pct is not None else None,
+        "v": int(mv) / 1e6 if mv is not None else None,
+        "ma": int(ma) // 1000 if ma is not None else None,
+        "status": rd("status", "Unknown"),
+    }
+
+
+def classify(r):
+    if r["status"] != "Discharging":
+        return "ok"
+    p, v = r["pct"], r["v"]
+    if (p is not None and p <= OFF_PCT) or (v is not None and v <= OFF_V):
+        return "off"
+    if (p is not None and p <= WARN_PCT) or (v is not None and v <= WARN_V):
+        return "warn"
+    return "ok"
+
+
+def write_state(r, level, msg, off_in=None):
+    s = dict(r, level=level, msg=msg, off_in=off_in, ts=time.time())
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(s, f)
+    os.replace(tmp, STATE)
+
+
+def log(msg):
+    print(msg, flush=True)          # goes to the journal
+
+
+def csv_line(r):
+    new = not os.path.exists(CSV)
+    with open(CSV, "a") as f:
+        if new:
+            f.write("time,percent,volt,mA,status\n")
+        f.write("%s,%s,%.3f,%s,%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), r["pct"],
+                                        r["v"] or 0, r["ma"], r["status"]))
+
+
+def main():
+    if not os.path.exists(PS + "capacity"):
+        log("no bq27220 fuel gauge at %s - nothing to watch" % PS)
+        sys.exit(0)
+    log("watching battery: warn at %d%% / %.2f V, power off at %d%% / %.2f V (on battery only)"
+        % (WARN_PCT, WARN_V, OFF_PCT, OFF_V))
+    streak = {"warn": 0, "off": 0}
+    shown = "ok"
+    last_csv = 0
+    while True:
+        r = reading()
+        lvl = classify(r)
+        streak["off"] = streak["off"] + 1 if lvl == "off" else 0
+        streak["warn"] = streak["warn"] + 1 if lvl in ("warn", "off") else 0
+        if r["status"] == "Discharging" and time.time() - last_csv >= 60:
+            csv_line(r); last_csv = time.time()
+
+        if streak["off"] >= NEED:
+            log("battery empty (%s%%, %.2f V): powering off in %d s unless charged"
+                % (r["pct"], r["v"] or 0, COUNTDOWN_S))
+            end = time.time() + COUNTDOWN_S
+            while time.time() < end:
+                r = reading()
+                if r["status"] != "Discharging":
+                    break
+                left = int(end - time.time())
+                write_state(r, "off", "Battery empty - shutting down in %d s. Plug in to cancel." % left, left)
+                time.sleep(min(2, EVERY_S))
+            else:
+                write_state(r, "off", "Battery empty - shutting down now.", 0)
+                log("powering off (%s%%, %.2f V)" % (r["pct"], r["v"] or 0))
+                csv_line(r)
+                if DRY:
+                    log("(test: no poweroff)"); return
+                subprocess.run(["systemctl", "poweroff"])
+                time.sleep(120)
+                continue
+            log("charger plugged in: shutdown cancelled")
+            streak = {"warn": 0, "off": 0}
+            shown = "ok"
+            continue
+
+        if streak["warn"] >= NEED:
+            level, msg = "warn", ("Battery low (%s%%) - charge now. Automatic shutdown at %d%%."
+                                  % (r["pct"], OFF_PCT))
+        else:
+            level, msg = "ok", ""
+        if level != shown:
+            log(msg or "battery ok again (%s%%, %s)" % (r["pct"], r["status"]))
+            shown = level
+        write_state(r, level, msg)
+        time.sleep(EVERY_S)
+
+
+if __name__ == "__main__":
+    main()

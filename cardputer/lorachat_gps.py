@@ -82,6 +82,9 @@ FB_DEV  = "/dev/fb_lcd" if os.path.exists("/dev/fb_lcd") else "/dev/fb0"
 KBD_DEV = "/dev/input/by-path/platform-3f804000.i2c-event"
 W, H = 320, 170
 
+BATT_DIR   = "/sys/class/power_supply/bq27220-0/"
+BATT_GUARD = "/run/cz-batteryguard.json"    # written by cz-batteryguard (shutdown warnings)
+
 HOME     = os.path.expanduser("~")
 CFG      = os.path.join(HOME, ".config", "lorachat-gps", "config.json")
 NICKFILE = os.path.join(HOME, ".config", "Cap-LoRa-1262", "nickname")
@@ -525,6 +528,45 @@ class DayLog:
         self.dirty = False
 
 
+# ── battery ──────────────────────────────────────────────────────────────────
+def read_battery():
+    """Fuel gauge percentage + charging, and the cz-batteryguard warning if any."""
+    b = {"pct": None, "charging": False, "level": "ok", "msg": ""}
+    try:
+        b["pct"] = max(0, min(100, int(open(BATT_DIR + "capacity").read())))
+        b["charging"] = open(BATT_DIR + "status").read().strip() in ("Charging", "Full")
+    except Exception:
+        pass
+    try:
+        g = json.load(open(BATT_GUARD))
+        if time.time() - g.get("ts", 0) < 90:
+            b["level"], b["msg"] = g.get("level", "ok"), g.get("msg", "")
+    except Exception:
+        pass
+    return b
+
+
+def draw_battery(d, b, right):
+    """Battery icon + percentage, right-aligned at x=right; returns its left edge."""
+    p = b["pct"]
+    txt = "--" if p is None else "%d%%" % p
+    col = WHITE if p is None else GREEN if b["charging"] or p > 20 else AMBER if p > 8 else RED
+    tw = int(F_MONO_B.getlength(txt))
+    d.text((right - tw, 3), txt, font=F_MONO_B, fill=col)
+    x1 = right - tw - 4             # icon: 18x9 body + nub on the right
+    x0 = x1 - 20
+    d.rectangle((x0, 4, x0 + 17, 13), outline=col, width=1)
+    d.rectangle((x0 + 18, 7, x0 + 19, 10), fill=col)
+    if p is not None:
+        w = int(round(14 * p / 100))
+        if w:
+            d.rectangle((x0 + 2, 6, x0 + 1 + w, 11), fill=col)
+    if b["charging"]:              # amber lightning bolt left of the icon
+        x0 -= 10
+        d.polygon([(x0 + 6, 2), (x0 + 1, 9), (x0 + 4, 9), (x0 + 2, 15), (x0 + 8, 7), (x0 + 5, 7)], fill=AMBER)
+    return x0
+
+
 # ── state + drawing ──────────────────────────────────────────────────────────
 class State:
     def __init__(self):
@@ -547,6 +589,9 @@ class State:
         self.last_track = None      # (lat, lon, monotonic)
         self.rx = self.tx = self.bad = 0
         self.last_rssi = None
+        self.batt = {"pct": None, "charging": False, "level": "ok", "msg": ""}
+        self.batt_read = 0.0
+        self.batt_warned = 0.0
 
     def load(self):
         try:
@@ -597,7 +642,8 @@ def render(st, gps, host):
     d.line((x + 11, 8, x + 13, 8), fill=col, width=2)
     d.text((x + 17, 3), "%d" % gps.visible(), font=F_MONO_B, fill=col)
     clock = time.strftime("%H:%M")
-    d.text((W - 3 - F_MONO_B.getlength(clock), 3), clock, font=F_MONO_B, fill=WHITE)
+    bx = draw_battery(d, st.batt, W - 3)
+    d.text((bx - 6 - F_MONO_B.getlength(clock), 3), clock, font=F_MONO_B, fill=WHITE)
     # GPS / beacon line (amber)
     if gps.fix():
         g = "GPS %d sat %.5f,%.5f" % (gps.sats, gps.lat, gps.lon)
@@ -636,15 +682,16 @@ def render(st, gps, host):
     d.rectangle((0, H - 11, W, H), fill=GREEN)
     hint = "Enter send  Tab pos now  Fn+F/X scroll  /help  Esc x2 quit"
     d.text((3, H - 11), hint, font=F_SMALL, fill=(0, 0, 0))
-    msg = st.fatal or (st.toast if st.toast and now() < st.toast_until else "")
+    alarm = st.fatal or (st.batt["msg"] if st.batt["level"] == "off" else "")
+    msg = alarm or (st.toast if st.toast and now() < st.toast_until else "")
     if msg:
         lines = textwrap.wrap(msg, 40)[:5]
         hh = 10 + 14 * len(lines)
         y0 = (H - hh) // 2
-        d.rectangle((14, y0, W - 14, y0 + hh), fill=(40, 10, 10) if st.fatal else (10, 40, 10),
-                    outline=RED if st.fatal else GREEN)
+        d.rectangle((14, y0, W - 14, y0 + hh), fill=(40, 10, 10) if alarm else (10, 40, 10),
+                    outline=RED if alarm else GREEN)
         for i, ln in enumerate(lines):
-            d.text((22, y0 + 5 + 14 * i), ln, font=F_MONO_B, fill=RED if st.fatal else GREEN)
+            d.text((22, y0 + 5 + 14 * i), ln, font=F_MONO_B, fill=RED if alarm else GREEN)
     return img
 
 
@@ -1021,6 +1068,18 @@ class App:
                 continue
             self.dirty.clear()
             last = now()
+            st = self.st
+            if last - st.batt_read >= 10:
+                st.batt, st.batt_read = read_battery(), last
+                # low-battery warning from cz-batteryguard: pop up for 8 s once a minute
+                # (and one line in the chat when it starts)
+                if st.batt["level"] == "warn" and last - st.batt_warned >= 60:
+                    if st.batt_warned == 0.0:
+                        st.add(RED, time.strftime("%H:%M ") + st.batt["msg"])
+                    st.say(st.batt["msg"], 8)
+                    st.batt_warned = last
+                elif st.batt["level"] == "ok":
+                    st.batt_warned = 0.0
             self.fb.seek(0)
             self.fb.write(to_rgb565(render(self.st, self.gps, self.host)))
             await asyncio.sleep(0.03)
@@ -1080,6 +1139,8 @@ def snapshot(path):
     st.add(AMBER, "11:06 CRC error -119 dBm")
     st.compose = "on my way"
     st.last_beacon_clock = "11:06:12"
+    st.batt = {"pct": int(os.environ.get("SNAP_BATT", 57)), "charging": bool(os.environ.get("SNAP_CHG")),
+               "level": "ok", "msg": ""}
     g = Gps()
     g.lat, g.lon, g.sats, g.quality, g.rmc_ok, g.seen = 52.52001, 13.40502, 9, 1, True, True
     g.t_rmc = g.t_gga = now()
