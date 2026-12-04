@@ -312,6 +312,7 @@ Besides the screen, the firmware has a small machine interface, used by
 | `lc;X=1` / `lc;X=0` | machine mode on / off |
 | `lc;Q` | ask for a `HI` report now |
 | `lc;S=<8 hex or ->;<text as hex>` | send a message (optionally as a reply) |
+| `lc;M=1` / `lc;M=0` | live signal meter on for 10 s (renew to keep it running) / off |
 
 Heltec to host, as APC strings (`ESC _ lcx;... ESC \`), only in machine mode:
 
@@ -322,6 +323,7 @@ Heltec to host, as APC strings (`ESC _ lcx;... ESC \`), only in machine mode:
 | `TX;airtime_ms;frame as hex` | frame sent |
 | `BAD;CRC/HDR/LOST;rssi;len` | damaged or lost frame |
 | `ST;text as hex` | status line text |
+| `M;rssi;millis` | instantaneous RSSI of the channel, every 20 ms, only while `lc;M=1` is renewed |
 
 `lcx;EXIT` is always sent after `/exit`.
 
@@ -471,6 +473,28 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
 - **Waiting for a clear channel:** while the firmware waits (`Channel busy:
   ...`), the Send button stays disabled and the text stays in the box until
   the message has really been sent, or the firmware gives up (`Not sent ...`).
+- **Live signal meter** at the top, for aligning a directional antenna. The
+  Heltec reads the instantaneous signal level of the 125 kHz channel every
+  20 ms (this does not disturb reception) and lorachatd passes each reading
+  straight to the page, so it follows within well under 0.1 s:
+  - a bar on a fixed scale from -130 to -50 dBm: it rises at once and falls
+    back with a 100 ms time constant; a white peak marker holds 1 s, then
+    falls; a blue tick marks the noise floor (20th percentile of the last 5 s);
+  - below it a comb with one thin line per reading, the last 5 s, newest on
+    the right, height = level (-50 dBm = 3 cm); green, amber from about
+    -88 dBm, red from about -70 dBm;
+  - under it the level and floor as always three digits (`-099 dBm  floor
+    -104`) and the **last poke** received: time, nick, packet RSSI and SNR.
+  - The meter shows every signal on the channel (LoRaWAN, Meshtastic...);
+    LoRa below the noise floor still decodes but barely moves it: for weak
+    links the poke's SNR is the better figure.
+  - **Meter on / Meter off** button (remembered per browser). The Heltec only
+    sends readings while at least one page has the meter on and visible; it
+    stops by itself 10 s after the last renewal, so a terminal on the same
+    Heltec never gets them.
+- **Pokes hidden / Pokes shown** button: `!poke` frames (see section 7) are
+  hidden by default and never numbered; the newest one is shown under the
+  meter either way.
 - **Updates itself:** the page knows its own version, and lorachatd reports
   the version on disk when the page connects. After an update (and a
   lorachatd restart, which makes every open page reconnect) an old page
@@ -531,7 +555,7 @@ use the Cap at a time. lorachat GPS refuses to start while the radio is busy.
 CardputerZero lorachat (+) 14      12:13 [###] 57%      <- GPS icon: red no fix, green fix; satellites in view;
                                                             battery, see below
 GPS 9 sat 52.52001,13.40502                               <- satellites used in the fix
-beacon 11:06:12  +22dBm duty 0.4%  rx 3 tx 2
+bcn 11:06 poke 11:08 +22dBm 0.4% rx 3 tx 2                <- last beacon, last poke, power, duty
 11:02 <base> hello from the balcony -47dBm                <- received: white
 11:03 [walker] on my way                                  <- sent: green
 11:05 <bike> pos 52.51234,13.40123 1.2 km away -88dBm     <- received position, distance from you
@@ -579,7 +603,20 @@ an empty battery simply cuts the power with the system running.
 | `/nick NAME` | nickname, shared with the M5 LoRa app (`~/.config/Cap-LoRa-1262/nickname`) |
 | `/power DBM` | TX power -9..22 dBm (default 22, as the M5 app) |
 | `/beacon on` / `/beacon off` | automatic position beacons |
+| `/poke on` / `/poke off` / `/poke N` | `!poke` every 5 min (on, the default) or every N s (30-3600) |
 | `/help` | keys and commands |
+
+### Poke
+
+The app sends `!poke` every 5 minutes (first one about 15 s after start), with
+or without a GPS fix: a short keep-alive / test frame (about 1.5 s on air, 0.5 %
+of the duty limit at 5 min). The ct154 web page hides pokes by default and
+shows the level of the last one under its signal meter, so it doubles as a
+test transmitter for aligning an antenna: `/poke 30` while aligning, `/poke on`
+afterwards. The setting is kept in `~/.config/lorachat-gps/config.json`.
+Pokes are not shown in the app's own chat (only the time of the last one in
+the status line: `bcn 14:12 poke 14:15 ...`), but are written to the log.
+Stock M5 LoRa apps nearby will show `!poke` as a message.
 
 ### Smart beaconing
 

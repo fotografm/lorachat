@@ -58,6 +58,9 @@
 #define CCA_BACKOFF_MAX  5000
 #define FLOOR_N          100     // noise floor window: one sample per 300 ms = 30 s
 #define FLOOR_EVERY      300
+// live signal meter for the web page (only while the service asks for it)
+#define METER_EVERY      20       // ms between instantaneous RSSI samples
+#define METER_LEASE      10000    // ms the meter keeps running after the last lc;M=1
 
 // ---- protocol limits (lora_chat_protocol.hpp) ----
 static const size_t RADIO_PAYLOAD = 127;
@@ -77,6 +80,7 @@ float lastRssi = 0, lastSnr = 0;
 bool haveLast = false;
 long clockOffset = -1;           // seconds; -1 = show uptime
 bool machine = false;            // machine side channel on (set by the lorachat service)
+uint32_t meterUntil = 0;         // millis until which meter samples are sent, 0 = off
 
 // channel check
 bool ccaOn = true;
@@ -155,6 +159,8 @@ int hexVal(char c) {
 //   lcx;TX;airMs;hexframe                            frame sent
 //   lcx;BAD;CRC|HDR|LOST;rssi;len                    damaged / lost frame
 //   lcx;ST;hextext                                   status bar text
+//   lcx;M;rssi;millis                                instantaneous RSSI, every 20 ms,
+//                                                    only while the service renews lc;M=1
 void apc(const String &body) {
   if (!machine) return;
   Serial.print("\e_lcx;"); Serial.print(body); Serial.print("\e\\");
@@ -479,6 +485,21 @@ void sampleFloor() {
   if (floorLen < FLOOR_N) floorLen++;
 }
 
+// Live signal meter: instantaneous RSSI of our 125 kHz channel every 20 ms, for
+// the web page's S-meter. Reading it does not disturb reception. Stops by itself
+// when the service stops renewing the lease (page closed, service gone).
+void serviceMeter() {
+  static uint32_t last = 0;
+  if (!meterUntil || !machine) return;
+  uint32_t t = millis();
+  if ((int32_t)(t - meterUntil) > 0) { meterUntil = 0; return; }
+  if (t - last < METER_EVERY) return;
+  last = t;
+  char b[40];
+  snprintf(b, sizeof b, "\e_lcx;M;%.1f;%lu\e\\", radio.getRSSI(false), (unsigned long)t);
+  Serial.print(b);
+}
+
 float noiseFloor() {
   if (floorLen < 10) return NAN;               // not enough samples yet (3 s after start)
   float t[FLOOR_N];
@@ -766,7 +787,9 @@ void setClock(int h, int m, int sec, bool fromPc) {
 void oscCommand(const String &s) {
   int h, m, sec;
   if (s == "lc;X=1") { machine = true; hello(); return; }
-  if (s == "lc;X=0") { machine = false; return; }
+  if (s == "lc;X=0") { machine = false; meterUntil = 0; return; }
+  if (s == "lc;M=1") { meterUntil = millis() + METER_LEASE; if (!meterUntil) meterUntil = 1; return; }
+  if (s == "lc;M=0") { meterUntil = 0; return; }
   if (s == "lc;Q") { hello(); return; }
   if (s.startsWith("lc;S=")) {               // lc;S=<8 hex reply id or ->;<hex text>  (from the service)
     int semi = s.indexOf(';', 5);
@@ -880,6 +903,7 @@ void loop() {
   if (rxFlag) handleRx();
   else pollRadio();
   sampleFloor();
+  serviceMeter();
   serviceTx();
   while (Serial.available()) handleChar((char)Serial.read());
   static uint32_t lastHello = 0;

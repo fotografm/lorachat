@@ -190,6 +190,7 @@ class Service:
         self.pty_name = None
         self.pty_in_use = False
         self.capture = None                     # screen output of a command from the web chat
+        self.meter_ws = set()                   # chat pages with the live signal meter open
         for e in recent_events(2000):
             self.remember(e)
 
@@ -211,6 +212,31 @@ class Service:
             await ws.send_str(data)
         except Exception:
             self.clients.discard(ws)
+
+    async def _send_meter(self, ws, data):
+        try:
+            await ws.send_str(data)
+        except Exception:
+            self.meter_off(ws)
+
+    def meter_on(self, ws):
+        first = not self.meter_ws
+        self.meter_ws.add(ws)
+        if first:
+            self.osc("lc;M=1")
+
+    def meter_off(self, ws):
+        if ws in self.meter_ws:
+            self.meter_ws.discard(ws)
+            if not self.meter_ws:
+                self.osc("lc;M=0")
+
+    async def meter_task(self):
+        """Renew the firmware's 10 s meter lease while any page shows the meter."""
+        while True:
+            await asyncio.sleep(3)
+            if self.meter_ws:
+                self.osc("lc;M=1")
 
     def osc(self, s: str):
         if self.ser:
@@ -377,6 +403,12 @@ class Service:
         if len(f) < 2 or f[0] != "lcx":
             return
         kind = f[1]
+        if kind == "M" and len(f) >= 4:         # live meter sample: straight to the pages, no logging
+            if self.meter_ws:
+                data = '{"type":"m","v":%s,"ms":%s}' % (float(f[2]), int(f[3]))
+                for ws in list(self.meter_ws):
+                    asyncio.ensure_future(self._send_meter(ws, data))
+            return
         now = time.time()
         base = {"ts": round(now, 1), "date": today(), "time": time.strftime("%H:%M:%S", time.localtime(now))}
         if kind == "HI" and len(f) >= 9:
@@ -460,7 +492,13 @@ class Service:
                 err = self.send_from_web(str(m.get("text", "")), m.get("reply"), ws)
                 if err:
                     await ws.send_str(json.dumps({"type": "status", "text": err}))
+            elif m.get("type") == "meter":
+                if m.get("on"):
+                    self.meter_on(ws)
+                else:
+                    self.meter_off(ws)
         self.clients.discard(ws)
+        self.meter_off(ws)
         return ws
 
     def send_from_web(self, text, reply, ws=None):
@@ -656,7 +694,7 @@ async def main():
         await web.TCPSite(runner, "0.0.0.0", port).start()
         log.info("listening on :%d", port)
 
-    await asyncio.gather(svc.serial_task(), svc.watch_pty())
+    await asyncio.gather(svc.serial_task(), svc.watch_pty(), svc.meter_task())
 
 
 if __name__ == "__main__":

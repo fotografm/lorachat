@@ -48,6 +48,21 @@ body {
 .other { color: #9a9a9a; }
 .other .sub { color: #6a6a6a; }
 
+/* live signal meter (top of the page) */
+#meterbox { flex: none; border-bottom: 1px solid #1e4a1e; }
+#meter { display: block; width: 100%; height: calc(3cm + 40px); }
+#meterbox.off #meter { display: none; }
+#mrow { display: flex; align-items: center; gap: 8px; padding: 1px 6px; color: var(--amber); white-space: nowrap; overflow: hidden; }
+#mrow .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+#mnow { color: var(--white); font-weight: bold; min-width: 20ch; white-space: pre; }
+.tbtn {
+    background: var(--bg); color: var(--green); border: 1px solid var(--green);
+    font: inherit; font-size: 13px; font-weight: bold; padding: 0 6px; cursor: pointer; flex: none;
+}
+.tbtn.dim { color: var(--amber); border-color: var(--amber); }
+#log.nopokes .poke { display: none; }
+.poke { color: #b0b0b0; }
+
 #log {
     flex: 1;
     overflow-y: auto;
@@ -113,7 +128,12 @@ body {
     <span class="host">{{HOST}}</span><span class="name">lorachat</span><span class="rest" id="titletext">LoRa simple chat ({{HOST}})</span><button id="mode" type="button">M5 chat only</button>
 </div>
 
-<div id="log" class="m5only"></div>
+<div id="meterbox">
+    <canvas id="meter"></canvas>
+    <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="pokebtn" class="tbtn" type="button">Pokes hidden</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
+</div>
+
+<div id="log" class="m5only nopokes"></div>
 
 <div id="divider">--</div>
 <div id="inputrow">
@@ -182,6 +202,36 @@ modeEl.onclick = () => {
 };
 applyMode();
 
+// ---------------------------------------------------------------- pokes
+// "!poke" = keep-alive / test frame the Cardputer sends every 5 minutes.
+// Hidden by default; never numbered; the newest received one is shown under the meter.
+let showPokes = localStorage.getItem('lorachat-pokes') === '1';
+let lastPoke = null;
+const pokeBtn = document.getElementById('pokebtn');
+function isPoke(ev) { return ev.nick && ev.nick !== '?' && (ev.text || '').trim() === '!poke'; }
+function applyPokes() {
+    logEl.classList.toggle('nopokes', !showPokes);
+    pokeBtn.textContent = showPokes ? 'Pokes shown' : 'Pokes hidden';
+    pokeBtn.classList.toggle('dim', !showPokes);
+    pokeBtn.title = showPokes ? 'Showing !poke frames in the chat. Click to hide them.'
+                              : 'Hiding !poke frames in the chat. Click to show them.';
+    logEl.scrollTop = logEl.scrollHeight;
+}
+pokeBtn.onclick = () => {
+    showPokes = !showPokes;
+    localStorage.setItem('lorachat-pokes', showPokes ? '1' : '0');
+    applyPokes();
+};
+applyPokes();
+function drawPokeInfo() {
+    const el = document.getElementById('mpoke');
+    if (!lastPoke) { el.textContent = 'no poke received yet'; return; }
+    const ago = Math.max(0, Math.round(Date.now() / 1000 - lastPoke.ts));
+    const a = ago < 90 ? ago + ' s' : ago < 5400 ? Math.round(ago / 60) + ' min' : Math.round(ago / 3600) + ' h';
+    el.textContent = `last poke ${lastPoke.time} <${lastPoke.nick}> ${lastPoke.rssi} dBm  SNR ${lastPoke.snr} dB  (${a} ago)`;
+}
+setInterval(drawPokeInfo, 5000);
+
 function showEvent(ev) {
     if (ev.date !== lastDay) {
         lastDay = ev.date;
@@ -197,6 +247,13 @@ function showEvent(ev) {
         let html = `     ${esc(ev.time)} &lt;?&gt; ${esc(ev.text)}`;
         if (ev.rssi != null) html += `<div class="sub">${ev.rssi} dBm  SNR ${ev.snr} dB</div>`;
         add(html, 'other');
+        return;
+    }
+    if (isPoke(ev)) {
+        if (ev.kind === 'rx') { lastPoke = ev; drawPokeInfo(); }
+        let html = `     ${esc(ev.time)} ${ev.kind === 'tx' ? '[' + esc(ev.nick) + ']' : '&lt;' + esc(ev.nick) + '&gt;'} !poke`;
+        if (ev.kind === 'rx') html += `  ${ev.rssi} dBm  SNR ${ev.snr} dB`;
+        add(html, 'poke');
         return;
     }
     num += 1;
@@ -285,6 +342,126 @@ textEl.addEventListener('keydown', e => {
 });
 textEl.addEventListener('input', drawStatus);
 
+// ---------------------------------------------------------------- live signal meter
+// The Heltec sends its instantaneous RSSI every 20 ms while a page has the meter
+// on. Bar: attack immediate, decay ~100 ms; white peak marker holds 1 s, then
+// falls. Comb below: one thin line per sample, last 5 s, newest on the right,
+// height = level (top of the scale = 3 cm).
+const M_MIN = -130, M_MAX = -50, M_HIST = 5000, M_TAU = 100;
+const meterBox = document.getElementById('meterbox');
+const meterBtn = document.getElementById('meterbtn');
+const cv = document.getElementById('meter');
+const cx = cv.getContext('2d');
+const mNow = document.getElementById('mnow');
+let meterOn = localStorage.getItem('lorachat-meter') !== '0';
+let samples = [];            // {t: page time ms, v: dBm}
+let lastV = null, lastArr = 0, bestOff = null, disp = M_MIN, peak = M_MIN, peakAt = 0, lastFrame = 0;
+
+function meterWanted() { return meterOn && !document.hidden; }
+function meterTell() {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: 'meter', on: meterWanted()}));
+}
+function applyMeter() {
+    meterBox.classList.toggle('off', !meterOn);
+    meterBtn.textContent = meterOn ? 'Meter on' : 'Meter off';
+    meterBtn.classList.toggle('dim', !meterOn);
+    if (!meterOn) { mNow.textContent = ''; samples = []; }
+    meterTell();
+}
+meterBtn.onclick = () => {
+    meterOn = !meterOn;
+    localStorage.setItem('lorachat-meter', meterOn ? '1' : '0');
+    applyMeter();
+};
+document.addEventListener('visibilitychange', meterTell);
+
+function meterSample(v, ms) {
+    const arr = performance.now();
+    // map the Heltec's millis() to page time: the smallest delay seen so far,
+    // allowed to creep up 1 ms/s (clock drift); reset after a Heltec restart
+    const off = arr - ms;
+    if (bestOff === null || off - bestOff > 2000) bestOff = off;
+    else bestOff = Math.min(bestOff + (arr - lastArr) * 0.001, off);
+    lastArr = arr;
+    samples.push({t: ms + bestOff, v});
+    while (samples.length && samples[0].t < arr - M_HIST - 200) samples.shift();
+    lastV = v;
+    if (v > disp) disp = v;                    // attack: immediate
+    if (v >= peak) { peak = v; peakAt = arr; }
+}
+
+// always sign + three digits (-099, -104): the readout must not change length
+function d3(v) { const r = Math.round(v); return (r < 0 ? '-' : '+') + String(Math.abs(r)).padStart(3, '0'); }
+function xOf(v, w) { return Math.max(0, Math.min(1, (v - M_MIN) / (M_MAX - M_MIN))) * w; }
+function colOf(v) { return v >= -70 ? '#ff2828' : v >= -90 ? '#ffc83c' : '#50ff50'; }
+
+function drawMeter(now) {
+    requestAnimationFrame(drawMeter);
+    if (!meterOn) return;
+    const dpr = window.devicePixelRatio || 1;
+    const W = Math.round(cv.clientWidth * dpr), H = Math.round(cv.clientHeight * dpr);
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+    const dt = lastFrame ? now - lastFrame : 16;
+    lastFrame = now;
+    const fresh = now - lastArr < 300;         // samples arriving?
+    // decay towards the newest sample, ~100 ms time constant
+    if (lastV !== null) disp = lastV + (disp - lastV) * Math.exp(-dt / M_TAU);
+    if (now - peakAt > 1000) peak = Math.max(lastV !== null ? lastV : M_MIN, peak - 20 * dt / 1000);
+
+    const lab = 14 * dpr, barY = lab + 2 * dpr, barH = 16 * dpr, combTop = barY + barH + 6 * dpr;
+    const combH = H - combTop - 2 * dpr;
+    cx.clearRect(0, 0, W, H);
+    // scale: tick + label every 10 dB
+    cx.font = `${11 * dpr}px "DejaVu Sans Mono", monospace`;
+    cx.textBaseline = 'top';
+    for (let d = M_MIN; d <= M_MAX; d += 10) {
+        const x = xOf(d, W);
+        cx.fillStyle = '#2a5a2a';
+        cx.fillRect(Math.round(x), barY, 1, barH);
+        cx.fillRect(Math.round(x), combTop, 1, combH);
+        cx.fillStyle = '#ffc83c';
+        const t = String(d), tw = cx.measureText(t).width;
+        cx.fillText(t, Math.max(0, Math.min(W - tw, x - tw / 2)), 0);
+    }
+    // noise floor estimate: 20th percentile of the last 5 s
+    let floor = null;
+    if (samples.length > 20) {
+        const vs = samples.map(s => s.v).sort((a, b) => a - b);
+        floor = vs[Math.floor(vs.length / 5)];
+        cx.fillStyle = '#4a7aff';
+        cx.fillRect(Math.round(xOf(floor, W)), barY - 2 * dpr, 2 * dpr, barH + 4 * dpr);
+    }
+    // bar
+    cx.fillStyle = '#0c1a0c';
+    cx.fillRect(0, barY, W, barH);
+    if (fresh) {
+        const g = cx.createLinearGradient(0, 0, W, 0);
+        g.addColorStop(0, '#50ff50'); g.addColorStop(xOf(-90, 1), '#50ff50');
+        g.addColorStop(xOf(-85, 1), '#ffc83c'); g.addColorStop(xOf(-72, 1), '#ffc83c');
+        g.addColorStop(xOf(-68, 1), '#ff2828'); g.addColorStop(1, '#ff2828');
+        cx.fillStyle = g;
+        cx.fillRect(0, barY + 2 * dpr, xOf(disp, W), barH - 4 * dpr);
+        cx.fillStyle = '#fff';
+        cx.fillRect(Math.round(xOf(peak, W)) - dpr, barY, 2 * dpr, barH);
+    }
+    // comb: newest on the right, 5 s across
+    cx.fillStyle = '#0a120a';
+    cx.fillRect(0, combTop, W, combH);
+    const lw = Math.max(1, Math.round(dpr));
+    for (const s of samples) {
+        const age = now - s.t;
+        if (age < 0 || age > M_HIST) continue;
+        const x = Math.round(W - age / M_HIST * W);
+        const h = Math.max(lw, (s.v - M_MIN) / (M_MAX - M_MIN) * combH);
+        cx.fillStyle = colOf(s.v);
+        cx.fillRect(x, combTop + combH - h, lw, h);
+    }
+    mNow.textContent = fresh ? `${d3(lastV)} dBm` + (floor !== null ? `  floor ${d3(floor)}` : '')
+                             : (state.link === false ? 'no Heltec' : 'no data');
+}
+requestAnimationFrame(drawMeter);
+applyMeter();
+
 function connect() {
     ws = new WebSocket(`ws://${h}:{{CHAT_PORT}}/ws`);
     ws.onopen = () => setStatus('', 0);
@@ -299,12 +476,16 @@ function connect() {
                 }
                 setStatus('This page is out of date: close the tab and open it again', 0);
             }
-            logEl.innerHTML = ''; num = 0; byId = {}; lastDay = null;
+            logEl.innerHTML = ''; num = 0; byId = {}; lastDay = null; lastPoke = null;
             state = m.state;
             m.history.forEach(showEvent);
             logEl.scrollTop = logEl.scrollHeight;
             drawDivider();
+            drawPokeInfo();
             sendEl.disabled = false;
+            meterTell();
+        } else if (m.type === 'm') {
+            meterSample(m.v, m.ms);
         } else if (m.type === 'event') {
             showEvent(m.event);
             if (m.event.kind === 'tx' && pendingText && m.event.text === pendingText) {

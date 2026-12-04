@@ -65,6 +65,9 @@ MOVE_M        = 50      # moved this far since the last beacon = moving
 MOVE_KMH      = 5.0
 FAST_S        = 60      # beacon interval while moving
 SLOW_S        = 600     # beacon interval while standing still
+POKE_TEXT     = "!poke" # keep-alive / test frame (ct154 page hides it, shows its level)
+POKE_DEFAULT  = 300     # s between pokes; /poke N, /poke off
+POKE_MIN      = 30      # shortest interval (about 5 % of the 10 % duty limit)
 FIX_MAX_AGE   = 5       # s; older GPS data = no fix
 TRACK_S       = 15      # own track point at most every 15 s ...
 TRACK_M       = 10      # ... when moved 10 m, or every 5 min anyway
@@ -572,6 +575,7 @@ class State:
     def __init__(self):
         self.power = DEFAULT_POWER
         self.beacon = True
+        self.poke = POKE_DEFAULT    # seconds between pokes, 0 = off
         self.load()
         try:
             self.nick = open(NICKFILE).read().strip()[:MAX_NICK] or "cardputer"
@@ -586,6 +590,8 @@ class State:
         self.txlog = []             # (monotonic start, airtime s)
         self.last_beacon = None     # (lat, lon, monotonic)
         self.last_beacon_clock = ""
+        self.next_poke = now() + 15     # first poke shortly after start
+        self.last_poke_clock = ""
         self.last_track = None      # (lat, lon, monotonic)
         self.rx = self.tx = self.bad = 0
         self.last_rssi = None
@@ -598,13 +604,15 @@ class State:
             c = json.load(open(CFG))
             self.power = max(-9, min(22, int(c.get("power", self.power))))
             self.beacon = bool(c.get("beacon", self.beacon))
+            p = int(c.get("poke", self.poke))
+            self.poke = 0 if p <= 0 else max(POKE_MIN, min(3600, p))
         except Exception:
             pass
 
     def save(self):
         try:
             os.makedirs(os.path.dirname(CFG), exist_ok=True)
-            json.dump({"power": self.power, "beacon": self.beacon}, open(CFG, "w"))
+            json.dump({"power": self.power, "beacon": self.beacon, "poke": self.poke}, open(CFG, "w"))
         except Exception:
             pass
 
@@ -656,12 +664,16 @@ def render(st, gps, host):
         col = RED
     d.text((3, 17), g[:COLS], font=F_MONO, fill=col)
     if not st.beacon:
-        b = "beacon OFF"
+        b = "bcn OFF"
     elif st.last_beacon_clock:
-        b = "beacon %s" % st.last_beacon_clock
+        b = "bcn %s" % st.last_beacon_clock[:5]
     else:
-        b = "beacon on"
-    b += "  %+ddBm duty %.1f%%  rx %d tx %d" % (st.power, st.duty_used() / 36, st.rx, st.tx)
+        b = "bcn on"
+    if not st.poke:
+        b += " poke OFF"
+    else:
+        b += " poke %s" % (st.last_poke_clock[:5] if st.last_poke_clock else "on")
+    b += " %+ddBm %.1f%% rx %d tx %d" % (st.power, st.duty_used() / 36, st.rx, st.tx)
     d.text((3, 29), b[:COLS], font=F_MONO, fill=AMBER)
     d.line((0, 42, W, 42), fill=(40, 90, 40))
     # messages
@@ -942,6 +954,15 @@ class App:
                 self.beacon_now = False
                 st.say("No GPS fix - position not sent")
                 self.mark()
+            elif st.poke and now() >= st.next_poke:
+                # poke: not shown in the chat (it would fill it), only in the status line + log
+                if await self.transmit(POKE_TEXT):
+                    st.last_poke_clock = time.strftime("%H:%M:%S")
+                    self.log.add({"kind": "tx", "nick": st.nick, "text": POKE_TEXT})
+                    st.next_poke = now() + st.poke
+                else:
+                    st.next_poke = now() + min(st.poke, 60)   # duty limit / radio trouble: retry
+                self.mark()
             self.track_point()
             await asyncio.sleep(0.02)
 
@@ -954,6 +975,8 @@ class App:
                       "/nick NAME  nickname, now %s" % st.nick,
                       "/power DBM  TX power -9..22, now %+d" % st.power,
                       "/beacon on|off  position beacons, now %s" % ("on" if st.beacon else "off"),
+                      "/poke on|off|N  '!poke' every N s (%d-3600, on = %d), now %s"
+                      % (POKE_MIN, POKE_DEFAULT, ("%d s" % st.poke) if st.poke else "off"),
                       "Beacons only with a GPS fix: every 60 s moving, 10 min still",
                       "Logs: ~/lorachat/YYYY-MM-DD.gpx + .jsonl"):
                 st.add(AMBER, t)
@@ -985,6 +1008,26 @@ class App:
             st.beacon = arg == "on"
             st.save()
             st.add(AMBER, "Position beacons " + arg)
+        elif cmd == "/poke":
+            if arg == "off":
+                st.poke = 0
+            elif arg == "on":
+                st.poke = POKE_DEFAULT
+            else:
+                try:
+                    n = int(arg)
+                except ValueError:
+                    n = None
+                if n is None or not POKE_MIN <= n <= 3600:
+                    st.say("Use /poke on, /poke off or /poke N (%d-3600 s)" % POKE_MIN)
+                    return
+                st.poke = n
+            st.save()
+            if st.poke:
+                st.next_poke = now() + 2                  # first one right away
+                st.add(AMBER, "Poke every %d s (%s)" % (st.poke, POKE_TEXT))
+            else:
+                st.add(AMBER, "Poke off")
         else:
             st.say("Unknown command, try /help")
 
