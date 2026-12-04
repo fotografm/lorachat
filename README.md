@@ -26,8 +26,8 @@ stock M5 LoRa app:
    the positions, logs and daily GPX files are stored on the machine itself.
 
 The Heltec firmware also exists as a **separate sketch for the Seeed XIAO
-ESP32S3 & Wio-SX1262 kit**, with the same chat and commands, no display, and
-a channel check before every transmission:
+ESP32S3 & Wio-SX1262 kit**, with the same chat, commands and channel check,
+but no display:
 see [XIAO ESP32S3 + Wio-SX1262 firmware](#4-xiao-esp32s3--wio-sx1262-firmware-xiao-only).
 
 A fourth, receive-only companion lives in its own repository:
@@ -188,7 +188,8 @@ shows the last 5 messages.
 - **Top:** messages, newest at the bottom. Received messages show RSSI and
   SNR; replies show which message they answer (`re #N nick: text`).
 - **Divider:** frequency, SF, TX power, duty cycle used in the last hour, last
-  RSSI/SNR, counts of received, sent and bad frames.
+  RSSI/SNR, counts of received, sent and bad frames, and the current noise
+  floor (see [Channel check](#channel-check-before-transmitting)).
 - **Bottom:** the typing line and a status bar.
 
 | Input | Does |
@@ -198,15 +199,106 @@ shows the last 5 messages.
 | `/nick NAME` | nickname, 1-10 printable ASCII (default `heltec`) |
 | `/power DBM` | TX power, -9 to 22 dBm (default -9) |
 | `/time HH:MM` | set the clock by hand |
+| `/cca` | channel check before sending: show / `on` / `off` / margin `N` dB ([details](#channel-check-before-transmitting)) |
 | `/clear` | clear the message list |
 | `/help` | list commands and keys |
 | `/exit` | quit the `lorachat` terminal at once (in picocom: Ctrl+A Ctrl+X) |
 | Ctrl+L | redraw (also after resizing the terminal) |
 | Ctrl+U | clear the typing line |
 
-Nickname and TX power are kept in flash. Bad frames are shown as dim lines:
+Nickname, TX power and the channel check setting are kept in flash.
+A message is only sent when the channel is clear (see below); the status bar
+says what the firmware is waiting for. Bad frames are shown as dim lines:
 **CRC error** (frame received but corrupted), **header error**, or **lost
 frame** (valid header, rest never arrived).
+
+### Channel check before transmitting
+
+Many LoRa systems share 869.525 MHz and the channels around it (Meshtastic,
+MeshCore, Reticulum, LoRaWAN, ...), and a lorachat message takes 1.4-4.4 s on
+air at SF12. To avoid talking over other stations, the firmware checks
+the channel before every transmission (Heltec and XIAO alike), both for messages typed on the keyboard
+and for messages sent by lorachatd.
+
+**The channel counts as busy if any of these is true:**
+
+| Check | Catches |
+|---|---|
+| 1. Frame arriving | a lorachat/M5 frame whose header has been received but which has not finished yet |
+| 2. Signal level (energy) | **any kind of signal** in the 125 kHz receive channel: the instantaneous RSSI is sampled 8 times over 80 ms, and the channel is busy if at least 3 samples are above *noise floor + margin*. Works for every protocol and modulation, as long as the signal is above the noise |
+| 3. CAD (channel activity detection) | LoRa at our own settings (SF12, 125 kHz), **also below the noise floor**, which the signal-level check cannot see |
+
+The checks run in this order and stop at the first one that finds the
+channel busy. CAD needs about 65 ms. If all three are clear, the message is
+sent straight away.
+
+**If the channel is busy,** the firmware keeps receiving, waits a random 1-5 s
+and checks again. The random wait stops two stations that waited for the same
+frame from transmitting at the same moment afterwards. The status bar shows
+what it found and when it tries again, for example:
+
+```
+Channel busy: signal -78 dBm, floor -95. Check 2/8 in 3.4 s
+Sent, 1.6 s on air, after 1 busy check
+```
+
+After 8 busy checks (about 8-40 s) it gives up: the message is not sent,
+`Not sent (channel busy 8 times ...): text` appears in the message list, and
+the text goes back to the typing line so you can send it again with Enter
+(unless you have started typing something new). Only one message waits at a
+time; sending another meanwhile shows "Still waiting for a clear channel for
+the previous message". The 10 % duty-cycle limit is checked both when you
+send and again just before transmitting.
+
+**Adaptive noise floor.** The signal-level check needs to know what "quiet"
+is, and that depends on where the radio is: next to a computer the noise can
+be 20 dB higher than outdoors. The firmware therefore measures the noise
+floor all the time:
+
+- every 300 ms it takes one instantaneous RSSI sample, but only while no
+  frame is arriving;
+- it keeps the last 100 samples (30 s);
+- the noise floor is the 20th percentile of those samples (the level that
+  80 % of the samples are above).
+
+The busy threshold is always the current floor + margin, so it follows the
+surroundings by itself. A drop (for example carrying the radio from the desk
+outdoors) is followed within about 6 s. A rise takes about 24 s, on purpose,
+so that a long transmission (Meshtastic traffic, a 4 s SF12 frame) cannot
+push the floor up and blind the check. The floor is known 3 s after start;
+until then only checks 1 and 3 are used.
+
+The divider line shows the current floor, e.g.
+`... rx 3 tx 2 bad 0 floor -95dBm`, with `cca off` added when the check is
+switched off.
+
+**`/cca` command:**
+
+| Input | Does |
+|---|---|
+| `/cca` | show: on/off, margin, noise floor, the RSSI right now, and how many checks found the channel busy since start |
+| `/cca on` / `/cca off` | switch the channel check on or off (off = send at once, without checking) |
+| `/cca N` | margin in dB above the noise floor, 2-30 (default 6) |
+
+The setting and the margin are kept in flash like the nickname and TX power
+(a full erase resets them to on / 6 dB).
+
+**Choosing the margin:** a smaller margin catches weaker signals but may
+count noise bursts as busy; a larger one only reacts to stronger signals. 6 dB
+works well in normal surroundings. Next to a computer, where the noise floor
+is high and jumpy, `/cca 10` avoids false "busy" results.
+
+**Limits:**
+
+- Signals weaker than the noise floor are only detected if they are LoRa at
+  SF12/125 kHz (CAD). A weak Meshtastic or MeshCore signal below the noise is
+  not seen.
+- Like any listen-before-talk, it can't hear a "hidden" station: one that the
+  receiving end hears but our radio doesn't. Collisions are rarer, not
+  impossible.
+- Only our 125 kHz channel around 869.525 MHz is measured (869.4625-869.5875
+  MHz). Signals entirely outside it are ignored, which is correct, as they
+  don't collide with us.
 
 ### Side channel (for programs)
 
@@ -245,13 +337,10 @@ It is the Heltec firmware ported to the XIAO: the same VT100 screen,
 same on-air format. It talks to the M5 app, the Heltec, lorachat GPS and
 lorachatd, and the `lorachat` terminal client works with it unchanged.
 
-**Added in the XIAO firmware only** (the Heltec firmware does not have
-these):
-
-- a [channel check before every transmission](#channel-check-before-transmitting-xiao-only)
-  (listen before talk) with random back-off,
-- a continuously adapting noise floor, shown on the divider line,
-- the `/cca` command to see and set the channel check.
+This includes the [channel check before every
+transmission](#channel-check-before-transmitting) with its adaptive noise
+floor and the `/cca` command, which work exactly as on the Heltec. The
+differences are only the board-specific ones in the table below.
 
 | | XIAO ESP32S3 + Wio-SX1262 |
 |---|---|
@@ -313,94 +402,6 @@ esptool.py --chip esp32s3 -p /dev/ttyACM0 -b 921600 write_flash 0x10000 LoRa_Sim
 The erase also wipes the saved nickname and TX power: set them again with
 `/nick` and `/power` (TX power starts at -9 dBm).
 
-### Channel check before transmitting (XIAO only)
-
-Many LoRa systems share 869.525 MHz and the channels around it (Meshtastic,
-MeshCore, Reticulum, LoRaWAN, ...), and a lorachat message takes 1.4-4.4 s on
-air at SF12. To avoid talking over other stations, the XIAO checks the
-channel before every transmission, both for messages typed on the keyboard
-and for messages sent by lorachatd.
-
-**The channel counts as busy if any of these is true:**
-
-| Check | Catches |
-|---|---|
-| 1. Frame arriving | a lorachat/M5 frame whose header has been received but which has not finished yet |
-| 2. Signal level (energy) | **any kind of signal** in the 125 kHz receive channel: the instantaneous RSSI is sampled 8 times over 80 ms, and the channel is busy if at least 3 samples are above *noise floor + margin*. Works for every protocol and modulation, as long as the signal is above the noise |
-| 3. CAD (channel activity detection) | LoRa at our own settings (SF12, 125 kHz), **also below the noise floor**, which the signal-level check cannot see |
-
-The checks run in this order and stop at the first one that finds the
-channel busy. CAD needs about 65 ms. If all three are clear, the message is
-sent straight away.
-
-**If the channel is busy,** the XIAO keeps receiving, waits a random 1-5 s
-and checks again. The random wait stops two stations that waited for the same
-frame from transmitting at the same moment afterwards. The status bar shows
-what it found and when it tries again, for example:
-
-```
-Channel busy: signal -78 dBm, floor -95. Check 2/8 in 3.4 s
-Sent, 1.6 s on air, after 1 busy check
-```
-
-After 8 busy checks (about 8-40 s) it gives up: the message is not sent,
-`Not sent (channel busy 8 times ...): text` appears in the message list, and
-the text goes back to the typing line so you can send it again with Enter
-(unless you have started typing something new). Only one message waits at a
-time; sending another meanwhile shows "Still waiting for a clear channel for
-the previous message". The 10 % duty-cycle limit is checked both when you
-send and again just before transmitting.
-
-**Adaptive noise floor.** The signal-level check needs to know what "quiet"
-is, and that depends on where the XIAO is: next to a computer the noise can
-be 20 dB higher than outdoors. The firmware therefore measures the noise
-floor all the time:
-
-- every 300 ms it takes one instantaneous RSSI sample, but only while no
-  frame is arriving;
-- it keeps the last 100 samples (30 s);
-- the noise floor is the 20th percentile of those samples (the level that
-  80 % of the samples are above).
-
-The busy threshold is always the current floor + margin, so it follows the
-surroundings by itself. A drop (for example carrying the XIAO from the desk
-outdoors) is followed within about 6 s. A rise takes about 24 s, on purpose,
-so that a long transmission (Meshtastic traffic, a 4 s SF12 frame) cannot
-push the floor up and blind the check. The floor is known 3 s after start;
-until then only checks 1 and 3 are used.
-
-The divider line shows the current floor, e.g.
-`... rx 3 tx 2 bad 0 floor -95dBm`, with `cca off` added when the check is
-switched off.
-
-**`/cca` command:**
-
-| Input | Does |
-|---|---|
-| `/cca` | show: on/off, margin, noise floor, the RSSI right now, and how many checks found the channel busy since start |
-| `/cca on` / `/cca off` | switch the channel check on or off (off = send at once, as the Heltec firmware does) |
-| `/cca N` | margin in dB above the noise floor, 2-30 (default 6) |
-
-The setting and the margin are kept in flash like the nickname and TX power
-(a full erase resets them to on / 6 dB).
-
-**Choosing the margin:** a smaller margin catches weaker signals but may
-count noise bursts as busy; a larger one only reacts to stronger signals. 6 dB
-works well in normal surroundings. Next to a computer, where the noise floor
-is high and jumpy, `/cca 10` avoids false "busy" results.
-
-**Limits:**
-
-- Signals weaker than the noise floor are only detected if they are LoRa at
-  SF12/125 kHz (CAD). A weak Meshtastic or MeshCore signal below the noise is
-  not seen.
-- Like any listen-before-talk, it can't hear a "hidden" station: one that the
-  receiving end hears but the XIAO doesn't. Collisions are rarer, not
-  impossible.
-- Only our 125 kHz channel around 869.525 MHz is measured (869.4625-869.5875
-  MHz). Signals entirely outside it are ignored, which is correct, as they
-  don't collide with us.
-
 ### Using it
 
 ```
@@ -451,6 +452,31 @@ The installer (Debian 13) installs `python3-serial`, `python3-aiohttp` and
 
 Messages sent from the web page go out under the Heltec's nickname. **There is
 no login:** run it on a LAN or VPN only, never open the ports to the internet.
+
+**Web chat details:**
+
+- **M5 chat only / All frames** button in the title bar. *M5 chat only* (the
+  default) shows only real chat messages: frames with a valid M5 nickname
+  header, sent and received. *All frames* also shows, in grey, frames without
+  a nickname header (other LoRa traffic that happens to use the same sync word
+  0x34, e.g. LoRaWAN) and CRC, header and lost-frame errors. These are not
+  given a message number. The choice is remembered per browser; the log on the
+  server always keeps everything.
+- **Commands:** a line starting with `/` is not sent as a message. It is typed
+  into the firmware exactly as in the terminal (`/power 22`, `/nick NAME`,
+  `/cca`, `/help`, `/r N text`, `/clear`, `/time HH:MM`), and the firmware's
+  reply lines appear in amber in that browser only. `/exit` and `/quit` are
+  refused (they would end a terminal session). A line half-typed at that
+  moment in a `lorachat` terminal on the same Heltec is lost.
+- **Waiting for a clear channel:** while the firmware waits (`Channel busy:
+  ...`), the Send button stays disabled and the text stays in the box until
+  the message has really been sent, or the firmware gives up (`Not sent ...`).
+- **Updates itself:** the page knows its own version, and lorachatd reports
+  the version on disk when the page connects. After an update (and a
+  lorachatd restart, which makes every open page reconnect) an old page
+  reloads itself. If a browser keeps serving an old copy anyway, the status
+  bar says *This page is out of date: close the tab and open it again*. The
+  pages are sent with `Cache-Control: no-store`.
 
 Data (kept until you delete it):
 
@@ -596,6 +622,9 @@ listening. Turn them off with `/beacon off` where that matters.
   apart, or use low power, for reliable reception and meaningful RSSI.
 - **Flashing:** close every terminal (and stop lorachatd) before flashing;
   esptool cannot open a busy port. Flashing restarts the Heltec.
+- **Channel check:** only the Heltec and XIAO firmware check the channel
+  before sending. lorachat GPS on the CardputerZero and the stock M5 LoRa app
+  transmit at once, also their automatic position beacons.
 - **Debug output:** never use the Heltec library's `RADIOLIB()` macro in the
   firmware: it prints to the serial port and corrupts the terminal screen.
 

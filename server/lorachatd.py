@@ -15,6 +15,7 @@ Copyright (c) 2026 fotografm. MIT License, see LICENSE.
 
 import asyncio
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -188,6 +189,7 @@ class Service:
         self.pty_master = self.pty_slave = None
         self.pty_name = None
         self.pty_in_use = False
+        self.capture = None                     # screen output of a command from the web chat
         for e in recent_events(2000):
             self.remember(e)
 
@@ -365,6 +367,8 @@ class Service:
                 log.exception("bad side-channel message")
             self.buf = self.buf[j + 2:]
         if out:
+            if self.capture is not None:
+                self.capture += out
             self.to_pty(bytes(out))
 
     # ---- side-channel messages from the firmware
@@ -444,7 +448,7 @@ class Service:
         self.clients.add(ws)
         history = [] if request.query.get("history") == "0" else recent_events(HISTORY)
         await ws.send_str(json.dumps({"type": "hello", "host": HOST, "state": self.state,
-                                      "history": history}, ensure_ascii=False))
+                                      "page": page_version("chat.html"), "history": history}, ensure_ascii=False))
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 continue
@@ -453,18 +457,20 @@ class Service:
             except ValueError:
                 continue
             if m.get("type") == "send":
-                err = self.send_from_web(str(m.get("text", "")), m.get("reply"))
+                err = self.send_from_web(str(m.get("text", "")), m.get("reply"), ws)
                 if err:
                     await ws.send_str(json.dumps({"type": "status", "text": err}))
         self.clients.discard(ws)
         return ws
 
-    def send_from_web(self, text, reply):
+    def send_from_web(self, text, reply, ws=None):
         text = text.strip()
         if not text:
             return "Nothing to send"
         if not all(" " <= c <= "~" for c in text):
             return "Only plain ASCII characters can be sent (no umlauts or emoji)"
+        if text.startswith("/"):
+            return self.command_from_web(text, ws)
         if reply is not None and not re.fullmatch(r"[0-9A-F]{8}", str(reply)):
             return "Bad reply reference"
         limit = MAX_REPLY_MSG if reply else MAX_MSG
@@ -474,6 +480,53 @@ class Service:
             return "Heltec not connected"
         self.osc(f"lc;S={reply or '-'};{text.encode().hex()}")
         return None
+
+    def command_from_web(self, text, ws):
+        """A line starting with / is a firmware command (/power, /nick, /cca, ...).
+        It is typed into the firmware as keystrokes, exactly as in the terminal;
+        Ctrl+U first clears the typing line (a half-typed line in a lorachat
+        terminal is lost). The firmware's reply lines are captured for 2 s and
+        sent back to the web client that asked."""
+        cmd = text.split()[0].lower()
+        if cmd in ("/exit", "/quit"):
+            return f"{cmd} only works in the lorachat terminal"
+        if len(text) > 200:
+            return "Command too long"
+        if not self.ser:
+            return "Heltec not connected"
+        if self.capture is not None:
+            return "Previous command still running, try again in a moment"
+        log.info("command from the web chat: %s", text)
+        self.capture = bytearray()
+        try:
+            self.ser.write(b"\x15" + text.encode() + b"\r")
+        except Exception as ex:
+            self.capture = None
+            log.warning("serial write failed: %s", ex)
+            self.close_serial()
+            return "Heltec not connected"
+        asyncio.ensure_future(self._command_reply(text, ws))
+        return None
+
+    async def _command_reply(self, text, ws):
+        await asyncio.sleep(2.0)
+        raw = bytes(self.capture or b"").decode("utf-8", "replace")
+        self.capture = None
+        raw = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[78]", "\n", raw)
+        lines = []
+        for ln in re.split(r"[\r\n]+", raw):
+            # firmware info lines are indented by 4 spaces; skip RX signal / reply sub-lines
+            if not ln.startswith("    ") or not ln.strip():
+                continue
+            t = ln.strip()
+            if re.match(r"-?\d+ dBm  SNR", t) or t.startswith("re #") or t.startswith("re ?"):
+                continue
+            if lines and t[0].islower():           # the firmware wrapped a long line
+                lines[-1] += " " + t
+            elif t not in lines:
+                lines.append(t)
+        if ws is not None:
+            await self._send(ws, json.dumps({"type": "cmd", "command": text, "lines": lines}, ensure_ascii=False))
 
     # ---- web: map
     async def api_days(self, request):
@@ -550,12 +603,23 @@ class Service:
 # ------------------------------------------------------------------ web apps
 
 
+def page_version(name):
+    """Fingerprint of a page file as it is on disk now. The chat page carries the
+    one it was served with and reloads itself when the service reports another."""
+    try:
+        with open(os.path.join(WEB, name), "rb") as f:
+            return hashlib.sha1(f.read()).hexdigest()[:12]
+    except OSError:
+        return ""
+
+
 def page(name):
     async def handler(request):
         with open(os.path.join(WEB, name), encoding="utf-8") as f:
             text = f.read().replace("{{HOST}}", HOST).replace("{{CHAT_PORT}}", str(CHAT_PORT)) \
-                           .replace("{{MAP_PORT}}", str(MAP_PORT))
-        return web.Response(text=text, content_type="text/html", headers={"Cache-Control": "no-cache"})
+                           .replace("{{MAP_PORT}}", str(MAP_PORT)).replace("{{PAGE_VER}}", page_version(name))
+        # no-store: browsers (Android Chrome) must not show a kept copy of an old version
+        return web.Response(text=text, content_type="text/html", headers={"Cache-Control": "no-store"})
     return handler
 
 
