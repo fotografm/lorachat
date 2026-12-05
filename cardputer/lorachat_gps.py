@@ -17,8 +17,11 @@ Logs (one set per day) in ~/lorachat/:
 Keys
   type + Enter     send a message (max 116 characters)
   Tab              send a position beacon now
-  Fn+F / Fn+X      scroll the messages up / down
+  Fn+F / Fn+X      previous / next sent line (history)
+  Fn+L / Fn+M      scroll the messages back / forward a page
+  Fn+K / Fn+N      jump to the oldest / newest message
   Esc twice        quit (radio to sleep, GPS stays powered)
+  Fn+Esc           lock / unlock the keyboard (pocket); beacons carry on
 Commands (type them, then Enter)
   /nick NAME       nickname (shared with M5's LoRa app)
   /power DBM       TX power -9..22 (default 22, as M5's app)
@@ -620,6 +623,7 @@ class State:
         self.lines = []             # (colour, text)
         self.scroll = 0
         self.compose = ""
+        self.kbd_locked = False   # Fn+Esc: all other keys ignored (pocket)
         self.toast = ""
         self.toast_until = 0.0
         self.fatal = ""
@@ -851,9 +855,25 @@ def render_meter(st, host):
     return img
 
 
+def draw_lock(img):
+    """Big red padlock (keyboard locked), right side of the screen."""
+    d = ImageDraw.Draw(img)
+    x0, y0, w = W - 62, 46, 54
+    d.rectangle((x0 - 4, y0 - 2, W, y0 + 74), fill=BG)
+    d.arc((x0 + 9, y0, x0 + w - 9, y0 + 44), 180, 360, fill=RED, width=8)     # shackle
+    d.line((x0 + 13, y0 + 21, x0 + 13, y0 + 34), fill=RED, width=8)
+    d.line((x0 + w - 13, y0 + 21, x0 + w - 13, y0 + 34), fill=RED, width=8)
+    d.rounded_rectangle((x0, y0 + 32, x0 + w, y0 + 72), radius=6, fill=RED)  # body
+    d.ellipse((x0 + w // 2 - 6, y0 + 41, x0 + w // 2 + 6, y0 + 53), fill=BG)  # keyhole
+    d.rectangle((x0 + w // 2 - 3, y0 + 50, x0 + w // 2 + 3, y0 + 63), fill=BG)
+
+
 def render(st, gps, host):
     if st.meter:
-        return render_meter(st, host)
+        img = render_meter(st, host)
+        if st.kbd_locked:
+            draw_lock(img)
+        return img
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
     # title: hostname (green), app name (red), nick + clock
@@ -912,9 +932,14 @@ def render(st, gps, host):
     cnt = "%d/%d" % (len(st.compose), MAX_MSG)
     d.text((W - 3 - F_MONO.getlength(cnt), y), cnt, font=F_MONO, fill=AMBER)
     # hint bar (black on green, as the terminal's status bar)
-    d.rectangle((0, H - 11, W, H), fill=GREEN)
-    hint = "Fn+F/X history  Fn+L/M scroll  Tab pos  /help  Esc x2 quit"
-    d.text((3, H - 11), hint, font=F_SMALL, fill=(0, 0, 0))
+    if st.kbd_locked:
+        draw_lock(img)
+        d.rectangle((0, H - 11, W, H), fill=RED)
+        d.text((3, H - 11), "KEYBOARD LOCKED  -  Fn+Esc to unlock", font=F_SMALL, fill=WHITE)
+    else:
+        d.rectangle((0, H - 11, W, H), fill=GREEN)
+        hint = "Fn+F/X history  Fn+L/M scroll  Tab pos  /help  Esc x2 quit"
+        d.text((3, H - 11), hint, font=F_SMALL, fill=(0, 0, 0))
     alarm = st.fatal or (st.batt["msg"] if st.batt["level"] == "off" else "")
     msg = alarm or (st.toast if st.toast and now() < st.toast_until else "")
     if msg:
@@ -1371,11 +1396,13 @@ class App:
         cmd, _, arg = line.partition(" ")
         arg = arg.strip()
         if cmd in ("/help", "/?"):
-            for t in ("Enter send, Tab position now, Fn+F/X scroll, Esc twice quit",
+            for t in ("Enter send, Tab position now, Fn+L/M scroll, Esc twice quit",
+                      "Fn+Esc  lock / unlock the keyboard (beacons carry on)",
                       "/nick NAME  nickname, now %s" % st.nick,
                       "/power DBM  TX power -9..22, now %+d" % st.power,
                       "/beacon on|off  position beacons, now %s" % ("on" if st.beacon else "off"),
                       "Fn+F / Fn+X  previous / next sent line;  Fn+L / Fn+M  scroll messages",
+                      "Fn+K / Fn+N  oldest / newest message",
                       "Fn+1 or /meter  signal view on/off (no request sent)",
                       "Fn+Tab or /longtx [N]  ask ct154 for an N s burst (5-30, default 5), live meter",
                       "/cca [on|off|N]  channel check before sending, now %s %d dB" % ("on" if st.cca else "off", st.ccam),
@@ -1477,6 +1504,17 @@ class App:
             self.quit.set()
             return
         if name in MODIFIERS:
+            return
+        if name == "ESC" and (self.fn_down or now() - self.fn_t < 3):   # Fn+Esc: keyboard lock
+            self.fn_t = 0.0
+            st.kbd_locked = not st.kbd_locked
+            st.say("Keyboard LOCKED - Fn+Esc to unlock" if st.kbd_locked else "Keyboard unlocked", 2)
+            self.mark()
+            return
+        if st.kbd_locked:                        # pocket presses: ignore everything else
+            if now() >= st.toast_until:
+                st.say("Keyboard LOCKED - Fn+Esc to unlock", 2)
+                self.mark()
             return
         if st.meter and name == "ESC":           # leave the meter view, not the app
             st.meter = None

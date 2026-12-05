@@ -611,6 +611,7 @@ an empty battery simply cuts the power with the system running.
 | Fn+1 | signal view on / off (also Esc) |
 | Fn+Tab | long-TX test with the last length used (default 5 s) |
 | Esc twice | quit (radio to sleep, GPS stays powered) |
+| Fn+Esc | keyboard lock on / off, for carrying it in a pocket (see below) |
 | `/nick NAME` | nickname, shared with the M5 LoRa app (`~/.config/Cap-LoRa-1262/nickname`) |
 | `/power DBM` | TX power -9..22 dBm (default 22, as the M5 app) |
 | `/beacon on` / `/beacon off` | automatic position beacons |
@@ -626,7 +627,20 @@ to it.
 
 The Fn layer comes from the keyboard's device tree: Fn+F/X/Z/C are the arrow
 keys, Fn+L/M page up/down, Fn+K/N home/end, Fn+1..0 F1..F10. The app tracks Fn
-itself (held, or tapped up to 3 s before Tab) for Fn+Tab.
+itself (held, or tapped up to 3 s before Tab or Esc) for Fn+Tab and Fn+Esc.
+
+### Keyboard lock
+
+In a pocket, pressure on the bottom-right corner presses M, Space and Enter
+(they sit next to each other) and sends messages like `mm m  mmm`.
+**Fn+Esc** locks the keyboard; Fn+Esc again unlocks it. Nothing else unlocks
+it (no timer), and the app always starts unlocked.
+
+- While locked every other key is ignored, including Enter, Tab, Esc twice
+  (quit) and Fn+1; a key press only shows "Keyboard LOCKED - Fn+Esc to unlock".
+- Beacons, pokes, receiving and logging carry on.
+- A large red padlock is shown on the right and the hint bar turns red
+  (`KEYBOARD LOCKED - Fn+Esc to unlock`), also in the signal view.
 
 ### Channel check
 
