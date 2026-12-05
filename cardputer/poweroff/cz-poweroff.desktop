@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Power off
+Comment=Clean shutdown (systemctl poweroff), then slide the switch off
+Exec=/usr/local/bin/cz-poweroff
+Icon=share/images/cz-poweroff.png
+Terminal=false
+Categories=Utility;
+StartupNotify=false

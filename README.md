@@ -599,6 +599,20 @@ an empty battery simply cuts the power with the system running.
   reads the warnings from there.
 - Remove it: `install.sh --remove-batteryguard` (`--remove` removes only the app).
 
+### Power off app
+
+`install.sh` also adds **Power off** to the M5 launcher (red power symbol).
+It asks "Power off?": **Enter** = clean shutdown with `systemctl poweroff`
+(every service is stopped in order; the power slider instead is M5's
+emergency stop: sync, read-only, power cut), **Esc** = back to the launcher.
+
+The screen shows "Shutting down" for a while, then goes dark: the system
+has halted. `poweroff` does not disconnect the battery: **now slide the
+switch off**, or the halted board slowly drains the battery flat and the
+clock (RTC) loses the time.
+Files: `/usr/local/bin/cz-poweroff` + launcher entry `cz-poweroff.desktop`
+and icon. Remove it: `install.sh --remove-poweroff`.
+
 ### Keys and commands
 
 | Input | Does |
