@@ -526,6 +526,27 @@ The installer (Debian 13) installs `python3-serial`, `python3-aiohttp` and
 Messages sent from the web page go out under the Heltec's nickname. **There is
 no login:** run it on a LAN or VPN only, never open the ports to the internet.
 
+**Behind an https reverse proxy (e.g. a Cloudflare Tunnel + nginx with a
+login):** the whole site can sit under one hostname, by path. When a page is
+opened over https it uses `/chat/`, `/map/`, `/log/` and `wss://<host>/chat/ws`
+instead of `http://host:PORT` (on the LAN, over http, nothing changes). The
+proxy must map:
+
+| Path | Backend |
+|---|---|
+| `/` | port 80 (landing) |
+| `/chat/` (websocket `/chat/ws`) | port 8082 |
+| `/map/` | port 8081 |
+| `/log/` | port 8083 |
+
+nginx example (inside a `server` block with `auth_basic`, plus the usual
+`Upgrade`/`Connection` websocket headers):
+`location /chat/ { proxy_pass http://<lorachatd-ip>:8082/; }` (the trailing
+slash strips the prefix), the same for `/map/` and `/log/`,
+`location / { proxy_pass http://<lorachatd-ip>:80/; }`, and
+`absolute_redirect off;` so `/chat` redirects to `/chat/` on the public name.
+Put the login on the proxy: anyone who gets in can transmit.
+
 **Web chat details:**
 
 - **M5 chat only / All frames** button in the title bar. *M5 chat only* (the

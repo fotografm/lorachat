@@ -157,9 +157,12 @@ const sendEl = document.getElementById('send');
 const stLeft = document.getElementById('stleft');
 const stX = document.getElementById('stx');
 const stCount = document.getElementById('stcount');
-const MAP = `http://${h}:{{MAP_PORT}}/`;
+// Opened over https through a reverse proxy: one host,
+// the pages under paths (/chat/ /map/ /log/). On the LAN (http): ports.
+const VIA_TUNNEL = location.protocol === 'https:';
+const MAP = VIA_TUNNEL ? '/map/' : `http://${h}:{{MAP_PORT}}/`;
 const modeEl = document.getElementById('mode');
-document.getElementById('rxlink').href = `http://${location.hostname}:{{RXLOG_PORT}}/`;
+document.getElementById('rxlink').href = VIA_TUNNEL ? '/log/' : `http://${location.hostname}:{{RXLOG_PORT}}/`;
 
 let ws = null;
 let state = {};
@@ -609,7 +612,7 @@ requestAnimationFrame(drawMeter);
 applyMeter();
 
 function connect() {
-    ws = new WebSocket(`ws://${h}:{{CHAT_PORT}}/ws`);
+    ws = new WebSocket(VIA_TUNNEL ? `wss://${location.host}/chat/ws` : `ws://${h}:{{CHAT_PORT}}/ws`);
     ws.onopen = () => setStatus('', 0);
     ws.onmessage = e => {
         const m = JSON.parse(e.data);

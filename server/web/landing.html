@@ -114,9 +114,12 @@ body {
 <script>
 'use strict';
 const h = window.location.hostname;
-document.getElementById('btn-chat').href = `http://${h}:{{CHAT_PORT}}`;
-document.getElementById('btn-map').href  = `http://${h}:{{MAP_PORT}}`;
-document.getElementById('btn-rx').href   = `http://${h}:{{RXLOG_PORT}}`;
+// Opened over https through a reverse proxy: one host,
+// the pages under paths (/chat/ /map/ /log/). On the LAN (http): ports.
+const VIA_TUNNEL = location.protocol === 'https:';
+document.getElementById('btn-chat').href = VIA_TUNNEL ? '/chat/' : `http://${h}:{{CHAT_PORT}}`;
+document.getElementById('btn-map').href  = VIA_TUNNEL ? '/map/'  : `http://${h}:{{MAP_PORT}}`;
+document.getElementById('btn-rx').href   = VIA_TUNNEL ? '/log/'  : `http://${h}:{{RXLOG_PORT}}`;
 document.getElementById('st-ip').textContent = h;
 
 const DAYS   = ['SUN','MON','TUE','WED','THU','FRI','SAT'];
@@ -134,7 +137,7 @@ setInterval(tick, 1000);
 
 // live state from the chat service
 function connect() {
-    const ws = new WebSocket(`ws://${h}:{{CHAT_PORT}}/ws?history=0`);
+    const ws = new WebSocket(VIA_TUNNEL ? `wss://${location.host}/chat/ws?history=0` : `ws://${h}:{{CHAT_PORT}}/ws?history=0`);
     ws.onmessage = ev => {
         const m = JSON.parse(ev.data);
         const s = m.state;

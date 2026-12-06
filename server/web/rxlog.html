@@ -74,7 +74,10 @@ tr.new td { animation: flash 2s ease-out; }
 'use strict';
 // rows come from the service's day log (/api/rx); today's view asks for new ones every 3 s
 const CHAT_PORT = '{{CHAT_PORT}}';
-document.getElementById('chat').href = `http://${location.hostname}${CHAT_PORT === '80' ? '' : ':' + CHAT_PORT}/`;
+// Opened over https through a reverse proxy: one host,
+// the pages under paths (/chat/ /map/ /log/). On the LAN (http): ports.
+const VIA_TUNNEL = location.protocol === 'https:';
+document.getElementById('chat').href = VIA_TUNNEL ? '/chat/' : `http://${location.hostname}${CHAT_PORT === '80' ? '' : ':' + CHAT_PORT}/`;
 const rowsEl = document.getElementById('rows');
 const tableEl = document.getElementById('table');
 const dayEl = document.getElementById('day');
@@ -135,7 +138,7 @@ async function poll(fresh) {
     if (busy || !day) return;
     busy = true;
     try {
-        const r = await fetch(`/api/rx?day=${day}&after=${lastTs}`, {cache: 'no-store'});
+        const r = await fetch(`api/rx?day=${day}&after=${lastTs}`, {cache: 'no-store'});
         if (r.status === 403) { location.reload(); return; }
         const j = await r.json();
         if (j.day !== day) return;
@@ -154,7 +157,7 @@ async function poll(fresh) {
     }
 }
 async function days() {
-    const j = await (await fetch('/api/days', {cache: 'no-store'})).json();
+    const j = await (await fetch('api/days', {cache: 'no-store'})).json();
     today = j.today;
     const keep = dayEl.value;
     dayEl.innerHTML = j.days.slice().reverse().map(d => `<option value="${d}">${d === j.today ? d + ' (today)' : d}</option>`).join('');
