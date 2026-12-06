@@ -58,6 +58,7 @@ body {
 #meterbox.off #meter { display: none; }
 #mrow { display: flex; align-items: center; gap: 8px; padding: 1px 6px; color: var(--amber); white-space: nowrap; overflow: hidden; }
 #mrow .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 760px) { #mrow { flex-wrap: wrap; row-gap: 3px; } }
 #mnow { color: var(--white); font-weight: bold; min-width: 20ch; white-space: pre; }
 .tbtn {
     background: var(--bg); color: var(--green); border: 1px solid var(--green);
@@ -134,7 +135,7 @@ body {
 
 <div id="meterbox">
     <canvas id="meter"></canvas>
-    <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="apokebtn" class="tbtn" type="button">Auto poke off</button><button id="ltxbtn" class="tbtn" type="button">LTX answer on</button><button id="pokebtn" class="tbtn" type="button">Pokes hidden</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
+    <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="combbtn" class="tbtn" type="button">Comb fast</button><button id="apokebtn" class="tbtn" type="button">Auto poke off</button><button id="ltxbtn" class="tbtn" type="button">LTX answer on</button><button id="pokebtn" class="tbtn" type="button">Pokes hidden</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
 </div>
 
 <div id="log" class="m5only nopokes"></div>
@@ -455,9 +456,14 @@ const desktop = !window.matchMedia('(pointer: coarse)').matches;   // phones: no
 // ---------------------------------------------------------------- live signal meter
 // The Heltec sends its instantaneous RSSI every 20 ms while a page has the meter
 // on. Bar: attack immediate, decay ~100 ms; white peak marker holds 1 s, then
-// falls. Comb below: one thin line per sample, last 5 s, newest on the right,
-// height = level (top of the scale = 3 cm).
-const M_MIN = -130, M_MAX = -50, M_HIST = 5000, M_TAU = 100;
+// falls. Comb below: level history, newest on the right, height = level (top
+// of the scale = 3 cm). The Comb button sets how much time it spans (fast 5 s,
+// med 30 s, slow 2 min) or freezes it (off). Several samples per pixel column
+// (med, slow): the column shows the strongest, so short bursts stay visible.
+const M_MIN = -130, M_MAX = -50, M_FLOOR = 5000, M_TAU = 100;
+const COMB = {off: 0, slow: 120000, med: 30000, fast: 5000};
+const COMB_NEXT = {off: 'slow', slow: 'med', med: 'fast', fast: 'off'};
+const COMB_KEEP = 120000 + 1000;                 // samples kept: the slowest span
 const meterBox = document.getElementById('meterbox');
 const meterBtn = document.getElementById('meterbtn');
 const cv = document.getElementById('meter');
@@ -465,6 +471,26 @@ const cx = cv.getContext('2d');
 const mNow = document.getElementById('mnow');
 let meterOn = localStorage.getItem('lorachat-meter') !== '0';
 let samples = [];            // {t: page time ms, v: dBm}
+const combBtn = document.getElementById('combbtn');
+let combMode = localStorage.getItem('lorachat-comb');
+if (!(combMode in COMB)) combMode = 'fast';
+let combSpan = COMB[combMode] || COMB.fast;      // span of the frozen picture when off
+let combFrozenAt = null;                         // page time the picture was frozen
+function applyComb() {
+    combBtn.textContent = `Comb ${combMode}`;
+    combBtn.title = combMode === 'off' ? 'Comb stopped (frozen). Click: slow (2 min)'
+        : `Comb shows the last ${combMode === 'fast' ? '5 s' : combMode === 'med' ? '30 s' : '2 min'}. Click: ${COMB_NEXT[combMode]}`;
+    combBtn.classList.toggle('dim', combMode === 'off');
+}
+combBtn.onclick = () => {
+    const prev = combMode;
+    combMode = COMB_NEXT[combMode];
+    localStorage.setItem('lorachat-comb', combMode);
+    if (combMode === 'off') { combSpan = COMB[prev] || COMB.fast; combFrozenAt = performance.now(); }
+    else { combSpan = COMB[combMode]; combFrozenAt = null; }
+    applyComb();
+};
+applyComb();
 let lastV = null, lastArr = 0, bestOff = null, disp = M_MIN, peak = M_MIN, peakAt = 0, lastFrame = 0;
 
 function meterWanted() { return meterOn && !document.hidden; }
@@ -475,7 +501,7 @@ function applyMeter() {
     meterBox.classList.toggle('off', !meterOn);
     meterBtn.textContent = meterOn ? 'Meter on' : 'Meter off';
     meterBtn.classList.toggle('dim', !meterOn);
-    if (!meterOn) { mNow.textContent = ''; samples = []; }
+    if (!meterOn) { mNow.textContent = ''; samples = []; combFrozenAt = combMode === 'off' ? performance.now() : null; }
     meterTell();
 }
 meterBtn.onclick = () => {
@@ -494,7 +520,7 @@ function meterSample(v, ms) {
     else bestOff = Math.min(bestOff + (arr - lastArr) * 0.001, off);
     lastArr = arr;
     samples.push({t: ms + bestOff, v});
-    while (samples.length && samples[0].t < arr - M_HIST - 200) samples.shift();
+    while (samples.length && samples[0].t < arr - COMB_KEEP) samples.shift();
     lastV = v;
     if (v > disp) disp = v;                    // attack: immediate
     if (v >= peak) { peak = v; peakAt = arr; }
@@ -535,8 +561,10 @@ function drawMeter(now) {
     }
     // noise floor estimate: 20th percentile of the last 5 s
     let floor = null;
-    if (samples.length > 20) {
-        const vs = samples.map(s => s.v).sort((a, b) => a - b);
+    const recent = [];
+    for (let i = samples.length - 1; i >= 0 && samples[i].t >= now - M_FLOOR; i--) recent.push(samples[i].v);
+    if (recent.length > 20) {
+        const vs = recent.sort((a, b) => a - b);
         floor = vs[Math.floor(vs.length / 5)];
         cx.fillStyle = '#4a7aff';
         cx.fillRect(Math.round(xOf(floor, W)), barY - 2 * dpr, 2 * dpr, barH + 4 * dpr);
@@ -554,17 +582,25 @@ function drawMeter(now) {
         cx.fillStyle = '#fff';
         cx.fillRect(Math.round(xOf(peak, W)) - dpr, barY, 2 * dpr, barH);
     }
-    // comb: newest on the right, 5 s across
+    // comb: newest on the right, combSpan ms across; off = frozen at combFrozenAt
     cx.fillStyle = '#0a120a';
     cx.fillRect(0, combTop, W, combH);
     const lw = Math.max(1, Math.round(dpr));
-    for (const s of samples) {
-        const age = now - s.t;
-        if (age < 0 || age > M_HIST) continue;
-        const x = Math.round(W - age / M_HIST * W);
-        const h = Math.max(lw, (s.v - M_MIN) / (M_MAX - M_MIN) * combH);
-        cx.fillStyle = colOf(s.v);
-        cx.fillRect(x, combTop + combH - h, lw, h);
+    const cEnd = combFrozenAt !== null ? combFrozenAt : now, cSpan = combSpan;
+    const cols = Math.max(1, Math.floor(W / lw)), colMax = new Float32Array(cols).fill(-Infinity);
+    for (let i = samples.length - 1; i >= 0; i--) {   // strongest sample per pixel column
+        const age = cEnd - samples[i].t;
+        if (age > cSpan) break;
+        if (age < 0) continue;
+        const c = Math.min(cols - 1, Math.floor((1 - age / cSpan) * cols));
+        if (samples[i].v > colMax[c]) colMax[c] = samples[i].v;
+    }
+    for (let c = 0; c < cols; c++) {
+        const v = colMax[c];
+        if (v === -Infinity) continue;
+        const h = Math.max(lw, (v - M_MIN) / (M_MAX - M_MIN) * combH);
+        cx.fillStyle = colOf(v);
+        cx.fillRect(c * lw, combTop + combH - h, lw, h);
     }
     mNow.textContent = fresh ? `${d3(lastV)} dBm` + (floor !== null ? `  floor ${d3(floor)}` : '')
                              : (state.link === false ? 'no Heltec' : 'no data');

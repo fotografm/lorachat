@@ -563,9 +563,14 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
   - a bar on a fixed scale from -130 to -50 dBm: it rises at once and falls
     back with a 100 ms time constant; a white peak marker holds 1 s, then
     falls; a blue tick marks the noise floor (20th percentile of the last 5 s);
-  - below it a comb with one thin line per reading, the last 5 s, newest on
-    the right, height = level (-50 dBm = 3 cm); green, amber from about
-    -88 dBm, red from about -70 dBm;
+  - below it a comb with one thin line per reading, newest on the right,
+    height = level (-50 dBm = 3 cm); green, amber from about -88 dBm, red
+    from about -70 dBm. The **Comb** button left of *Auto poke* sets how much
+    time it spans: **fast** 5 s (default), **med** 30 s, **slow** 2 min, or
+    **off** = stopped, the picture frozen to study it (click again: slow).
+    At med and slow each pixel column shows the strongest reading in it, so
+    short bursts stay visible. Remembered per browser; the floor figure
+    always uses the last 5 s;
   - under it the level and floor as always three digits (`-099 dBm  floor
     -104`) and the **last poke** received: time, nick, packet RSSI and SNR.
   - The meter shows every signal on the channel (LoRaWAN, Meshtastic...);
