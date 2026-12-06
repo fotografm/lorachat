@@ -2,3 +2,4 @@ firmware/build/
 __pycache__/
 *.bin
 firmware/build-xiao/
+firmware/build-v4/

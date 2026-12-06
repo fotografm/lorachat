@@ -3,7 +3,9 @@
 
 Usage: lorachat [port]
   port: default /run/lorachat/tty (the lorachatd service) if it exists,
-        otherwise /dev/ttyUSB0 (the Heltec directly).
+        otherwise /dev/ttyUSB0 (Heltec V3), then /dev/ttyACM0 (Heltec V4,
+        XIAO: native USB, no reset on open - the Ctrl+L sent at start
+        draws the screen).
 
 The Heltec draws the whole screen; this program only passes keys and screen
 output through (like picocom). It sends the computer's clock to the Heltec
@@ -28,7 +30,8 @@ def main():
     if len(sys.argv) > 1:
         port = sys.argv[1]
     else:
-        port = "/run/lorachat/tty" if os.path.exists("/run/lorachat/tty") else "/dev/ttyUSB0"
+        port = next((p for p in ("/run/lorachat/tty", "/dev/ttyUSB0", "/dev/ttyACM0") if os.path.exists(p)),
+                    "/dev/ttyUSB0")
     try:
         fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
     except OSError as ex:

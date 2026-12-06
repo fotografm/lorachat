@@ -7,7 +7,7 @@ the M5Stack CardputerZero** (Cap LoRa-1262, EU_868 settings).
 use exactly the same on-air format, so they talk to each other and to the
 stock M5 LoRa app:
 
-1. **CardputerZero with the GNSS/LoRa Cap: [lorachat GPS](#7-lorachat-gps-cardputerzero-app).**
+1. **CardputerZero with the GNSS/LoRa Cap: [lorachat GPS](#8-lorachat-gps-cardputerzero-app).**
    A launcher app for the CardputerZero. Chat, plus GPS positioning:
    smart position beacons (only when it has a fix), a GPS status icon with
    the satellite count, and a daily GPX log of its own track and of the
@@ -16,9 +16,9 @@ stock M5 LoRa app:
    Firmware you flash to the Heltec. The whole chat runs inside the board:
    plug it into any computer over USB and chat from a plain serial terminal
    such as `picocom`. No GPS is possible with this version. The optional
-   [lorachat terminal client](#5-lorachat-terminal-client) is only a small
+   [lorachat terminal client](#6-lorachat-terminal-client) is only a small
    launcher for it that sets the Heltec clock and quits cleanly.
-3. **Debian-based machine: [lorachatd service](#6-lorachatd-service-web-chat-map-logs).**
+3. **Debian-based machine: [lorachatd service](#7-lorachatd-service-web-chat-map-logs).**
    An always-on service for a Debian machine or container, with a Heltec V3
    (running the firmware above) attached by USB as its radio. Besides the
    simple chat, in a web browser, it decodes the GPS position beacons and
@@ -42,14 +42,14 @@ read.
 
 | Version | Runs on | GPS |
 |---|---|---|
-| [lorachat GPS](#7-lorachat-gps-cardputerzero-app) | CardputerZero + Cap LoRa-1262 (GNSS + LoRa) | sends position beacons, logs GPX |
-| [Heltec firmware](#3-heltec-v3-firmware) (+ [lorachat terminal](#5-lorachat-terminal-client)) | Heltec V3 + any computer with a serial terminal | none |
-| [lorachatd service](#6-lorachatd-service-web-chat-map-logs) | Debian machine or container + Heltec V3 | decodes beacons, map, GPX |
+| [lorachat GPS](#8-lorachat-gps-cardputerzero-app) | CardputerZero + Cap LoRa-1262 (GNSS + LoRa) | sends position beacons, logs GPX |
+| [Heltec firmware](#3-heltec-v3-firmware) (+ [lorachat terminal](#6-lorachat-terminal-client)) | Heltec V3 + any computer with a serial terminal | none |
+| [lorachatd service](#7-lorachatd-service-web-chat-map-logs) | Debian machine or container + Heltec V3 | decodes beacons, map, GPX |
 
 > **Disclaimer:** use this repository entirely at your own risk. The author
 > cannot be held responsible for any damage, including a bricked Heltec,
 > CardputerZero or Cap, lost data or settings, or misuse of the radio. See
-> [Disclaimer](#12-disclaimer).
+> [Disclaimer](#13-disclaimer).
 
 ```
 Heltec terminal (picocom / lorachat)
@@ -73,14 +73,15 @@ Heltec terminal (picocom / lorachat)
 2. [Radio settings and packet format](#2-radio-settings-and-packet-format)
 3. [Heltec V3 firmware](#3-heltec-v3-firmware)
 4. [XIAO ESP32S3 + Wio-SX1262 firmware (XIAO only)](#4-xiao-esp32s3--wio-sx1262-firmware-xiao-only)
-5. [lorachat terminal client](#5-lorachat-terminal-client)
-6. [lorachatd service: web chat, map, logs](#6-lorachatd-service-web-chat-map-logs)
-7. [lorachat GPS: CardputerZero app](#7-lorachat-gps-cardputerzero-app)
-8. [Position messages](#8-position-messages)
-9. [Notes and quirks](#9-notes-and-quirks)
-10. [Repository layout](#10-repository-layout)
-11. [Licence](#11-licence)
-12. [Disclaimer](#12-disclaimer)
+5. [Heltec V4.2 firmware (V4.2 only)](#5-heltec-v42-firmware-v42-only)
+6. [lorachat terminal client](#6-lorachat-terminal-client)
+7. [lorachatd service: web chat, map, logs](#7-lorachatd-service-web-chat-map-logs)
+8. [lorachat GPS: CardputerZero app](#8-lorachat-gps-cardputerzero-app)
+9. [Position messages](#9-position-messages)
+10. [Notes and quirks](#10-notes-and-quirks)
+11. [Repository layout](#11-repository-layout)
+12. [Licence](#12-licence)
+13. [Disclaimer](#13-disclaimer)
 
 ---
 
@@ -92,6 +93,10 @@ Heltec terminal (picocom / lorachat)
 - Or, instead of the Heltec for the firmware and terminal: a **Seeed XIAO
   ESP32S3 & Wio-SX1262 kit** with its 868 MHz antenna. It has its own sketch
   and section: [section 4](#4-xiao-esp32s3--wio-sx1262-firmware-xiao-only).
+- Or a **Heltec WiFi LoRa 32 V4.2** (not V4.3) with an 868 MHz antenna. It
+  has its own sketch and section:
+  [section 5](#5-heltec-v42-firmware-v42-only). On Linux it shows up as
+  `/dev/ttyACM0` (`303a:1001`).
 - **M5Stack CardputerZero with the Cap LoRa-1262** (SX1262 + ATGM336H GPS)
   for the M5 LoRa app and for lorachat GPS. The M5 LoRa app must be **1.0.4 or
   later** (1.0.1, as on the first images, fails with "PI4IO / POL write
@@ -411,11 +416,74 @@ The erase also wipes the saved nickname and TX power: set them again with
 lorachat /dev/ttyACM0                 # or: picocom -b 115200 /dev/ttyACM0
 ```
 
-`lorachat` on its own looks for `/dev/ttyUSB0` (the Heltec), so give it the
-port. For lorachatd with a XIAO, set `Environment=LORACHAT_PORT=/dev/ttyACM0`
+`lorachat` on its own tries `/run/lorachat/tty`, then `/dev/ttyUSB0`, then
+`/dev/ttyACM0`, so with a V3 Heltec also plugged in give it the port. For lorachatd with a XIAO, set `Environment=LORACHAT_PORT=/dev/ttyACM0`
 in `lorachatd.service`. Opening the port does not restart the XIAO.
 
-## 5. lorachat terminal client
+## 5. Heltec V4.2 firmware (V4.2 only)
+
+> **This section is only for the Heltec WiFi LoRa 32 V4.2** ("V4.2" is printed
+> on the board). The V4.2 has its own sketch,
+> `firmware/LoRa_SimpleChat_HeltecV4/`, built and flashed on its own. Nothing
+> in the V3 section's build commands applies to it. The **V4.3** has a
+> different RF front end (KCT8103L) and is **not supported**.
+
+It is the Heltec V3 firmware with the changes the V4.2 hardware needs: the
+same VT100 screen, OLED, [commands](#using-it),
+[channel check](#channel-check-before-transmitting) and
+[side channel](#side-channel-for-programs), and the same on-air format. It
+talks to the M5 app, the V3, the XIAO, lorachat GPS and lorachatd.
+
+The radio (SX1262) and its pins are the same as on the V3. The difference is a
+**GC1109 RF front end** (power amplifier + receive amplifier) between the
+SX1262 and the antenna:
+
+| | Heltec V4.2 |
+|---|---|
+| Sketch | `firmware/LoRa_SimpleChat_HeltecV4/LoRa_SimpleChat_HeltecV4.ino` |
+| Board (FQBN) | `esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB` (arduino-esp32 3.0.7 has no V4 board) |
+| Serial port | `/dev/ttyACM0` (`303a:1001`, ESP32-S3 native USB, no CP2102) |
+| Libraries | as the V3: Heltec_ESP32_LoRa_v3 0.9.2, RadioLib 6.6.0 |
+| Front end | switched on at start: GPIO 7 (power), GPIO 2 (enable), GPIO 46 (full PA), pins as Meshtastic's `heltec_v4` |
+| TX power | `/power` sets the **output** at the antenna socket, **2 to 27 dBm** (27 dBm = 500 mW, the limit of the 869.4-869.65 MHz band). The PA adds about 7-11 dB, so the SX1262 is driven lower (gain table measured by Meshtastic) |
+| RX levels | the receive amplifier makes the SX1262 read about **19 dB too high**; the firmware subtracts that from every RSSI (frames, meter, noise floor, `/cca`), so levels compare with a V3. `/rxcal` shows it, `/rxcal N` sets it (0-40 dB, kept in flash). SNR needs no correction |
+| Default nickname / TX power | `heltec4` / 2 dBm output |
+
+The 19 dB was measured over a two-way path to a V3 station (V4.2 at 2 dBm
+heard at -74.3 dBm; the V3 at -9 dBm heard by the V4.2 at -66.3 dBm before
+the correction). It relies on the 2 dBm output being right; a V3 and a V4.2
+side by side hearing the same frames would give it directly.
+
+### Build and flash
+
+One-time setup as in [section 3](#build-and-flash). Close any terminal that
+has the port open (`lorachat`, picocom), then:
+
+```
+cd firmware
+B=esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB
+arduino-cli compile -b $B --output-dir build-v4 LoRa_SimpleChat_HeltecV4
+arduino-cli upload -b $B -p /dev/ttyACM0 --input-dir build-v4 LoRa_SimpleChat_HeltecV4
+```
+
+No BOOT button is needed: esptool resets the ESP32-S3 into download mode
+through its own USB. On a V4.2 that had other firmware (RNode, Meshtastic),
+`esptool.py --chip esp32s3 -p /dev/ttyACM0 erase_flash` first.
+
+### Using it
+
+```
+lorachat /dev/ttyACM0
+```
+
+**Opening the port does not restart the V4.2** (the V3's USB chip does), so a
+terminal joins in mid-stream. `lorachat` sends Ctrl+L at start and draws a
+clean screen; in picocom press Ctrl+L. The firmware cannot notice the port
+being opened itself: the ESP32-S3's USB serial/JTAG has no DTR/RTS status, and
+Linux keeps reading the board's output even while no program has the port
+open.
+
+## 6. lorachat terminal client
 
 `lorachat` is a small Python program (standard library only) that replaces
 picocom for the Heltec:
@@ -428,12 +496,13 @@ lorachat                   # or: lorachat /dev/ttyUSB1
 - Sends the computer's clock to the Heltec and redraws at your terminal size
   (also after resizing).
 - Uses `/run/lorachat/tty` when the lorachatd service is running (so service
-  and terminal share the Heltec), otherwise `/dev/ttyUSB0`.
+  and terminal share the Heltec), otherwise `/dev/ttyUSB0` (Heltec V3), then
+  `/dev/ttyACM0` (Heltec V4.2, XIAO).
 - Quit with **Ctrl+A** then **Ctrl+X**, or type `/exit`.
 
 Non-root users need to be in the `dialout` group.
 
-## 6. lorachatd service: web chat, map, logs
+## 7. lorachatd service: web chat, map, logs
 
 `server/lorachatd.py` turns a machine with a Heltec into an always-on chat
 station. It records the open channel and every GPS track even when nobody is
@@ -584,7 +653,7 @@ browser needs internet access for the map.
 the Heltec is unplugged) and set the container's timezone, or the clock sent
 to the Heltec will be UTC.
 
-## 7. lorachat GPS: CardputerZero app
+## 8. lorachat GPS: CardputerZero app
 
 `cardputer/lorachat_gps.py` is a launcher app for the CardputerZero. It drives
 the Cap's SX1262 and GPS directly (no other software needed) and draws on the
@@ -851,7 +920,7 @@ and says "radio was reset - set up again" instead of failing every send.
   next start has a fix at once. This costs the ~52 mA above until the M5 LoRa
   or GPS app, LXMF Chat, a reboot or the power slider switches it off.
 
-## 8. Position messages
+## 9. Position messages
 
 Positions are ordinary chat messages, so the stock M5 LoRa app shows them as
 text:
@@ -869,7 +938,7 @@ them to GPX.
 **Privacy:** beacons are sent in clear text at full precision to anyone
 listening. Turn them off with `/beacon off` where that matters.
 
-## 9. Notes and quirks
+## 10. Notes and quirks
 
 - **TX power:** RadioLib 6.6 limits the SX1262 PA current to 60 mA, which caps
   the output at about 14 dBm whatever power is set. The firmware raises the
@@ -886,11 +955,12 @@ listening. Turn them off with `/beacon off` where that matters.
 - **Debug output:** never use the Heltec library's `RADIOLIB()` macro in the
   firmware: it prints to the serial port and corrupts the terminal screen.
 
-## 10. Repository layout
+## 11. Repository layout
 
 ```
 firmware/LoRa_SimpleChat/LoRa_SimpleChat.ino   Heltec V3 firmware
 firmware/LoRa_SimpleChat_XIAO/                 XIAO ESP32S3 + Wio-SX1262 firmware (XIAO only)
+firmware/LoRa_SimpleChat_HeltecV4/             Heltec V4.2 firmware (V4.2 only)
 lorachat                                       terminal client (Python)
 install.sh                                     installs the terminal client
 server/lorachatd.py                            always-on service
@@ -904,7 +974,7 @@ cardputer/batteryguard/                        cz-batteryguard service (clean sh
 cardputer/poweroff/                            Power off launcher app
 ```
 
-## 11. Licence
+## 12. Licence
 
 This project is released under the MIT License, see [LICENSE](LICENSE).
 
@@ -915,7 +985,7 @@ from the MIT-licensed [cz-desk-mode](https://github.com/InstantComet/cz-desk-mod
 Libraries needed to build the firmware are installed separately under their
 own licences. Details in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## 12. Disclaimer
+## 13. Disclaimer
 
 This software and documentation are provided "as is", without warranty of any
 kind (see also the MIT License). You use, build, flash and install anything
