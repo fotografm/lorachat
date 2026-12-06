@@ -140,7 +140,7 @@ function connect() {
         const s = m.state;
         if (!s) return;
         document.getElementById('st-link').textContent = s.link
-            ? `connected, nick ${s.nick}, ${s.power} dBm, duty ${(s.duty_ms / 36000).toFixed(1)} %`
+            ? `connected, nick ${s.nick}, ${s.power} dBm, duty ${(s.duty_ms / 36000).toFixed(1)} %, long-TX answer ${s.longtx_answer === false ? 'OFF' : 'on'}`
             : 'NOT connected';
         document.getElementById('st-link').style.color = s.link ? '#66dd66' : '#ff3c3c';
         document.getElementById('st-counts').textContent = `received ${s.rx}  sent ${s.tx}  bad ${s.bad}  (since Heltec start)`;

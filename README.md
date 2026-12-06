@@ -475,8 +475,8 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
   belong to lorachatd itself, not the firmware, and work only from the web
   chat: `/longtx [N]` and `/poke`, `/poke on|off|N` (below); `/help` lists them too.
 - **Status line** above the input reads `-- 869.525 SF12/125k -- My TX pwr
-  -9dBm -- duty 0.3% -- rx 2 tx 3 bad 0`: **My TX pwr** is this Heltec's
-  transmit power.
+  -9dBm -- LTX answer on -- duty 0.3% -- rx 2 tx 3 bad 0`: **My TX pwr** is
+  this Heltec's transmit power, **LTX answer** the long-TX answering switch.
 - **Up / Down** in the input line go through the lines sent from this browser
   (messages and commands, the last 50, kept in the browser): Up = earlier,
   Down = later, Down past the newest gives back the line being typed.
@@ -520,7 +520,15 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
   heard" 12 s after the burst should have ended; the meter shows the burst
   live. A new request is refused until the last one has had its burst length
   + 20 s. A station never answers its own request (it does not hear itself),
-  but every station with the key that hears the request answers it.
+  but every station with the key that hears the request answers it, and two
+  stations hearing the same request would most likely transmit at the same
+  moment (both bursts overlap at the requester).
+- **Long-TX answering switch:** `/longtx answer off` makes this station refuse
+  other stations' (and Cardputers') long-TX requests ("answering switched off
+  on this station", logged); `/longtx answer on` answers again (default);
+  `/longtx answer` shows it. Kept in `/var/lib/lorachat/settings.json`, shown
+  as `LTX answer on/OFF` in the chat status line and on the landing page.
+  Use it so that only one of two stations in range answers.
 - **Poke:** plain `/poke` sends one `!poke` straight away (the reply also
   shows the automatic setting and when the last poke went out). `/poke on`
   sends one every 5 minutes, `/poke N` every N s (30-3600), `/poke off` stops

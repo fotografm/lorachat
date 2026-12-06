@@ -220,6 +220,7 @@ class Service:
         self.longtx_last_dur = 0
         self.longtx_asked = None                # (time, seconds) of our own request to another station
         self.longtx_heard = False
+        self.longtx_answer = True               # answer other stations' long-TX requests (/longtx answer)
         self.poke = 0                           # s between pokes, 0 = off
         self.next_poke = 0.0
         self.last_poke = ""                     # clock time of the last poke that went out
@@ -231,10 +232,13 @@ class Service:
     def load_settings(self):
         try:
             with open(SETTINGS) as f:
-                p = int(json.load(f).get("poke", 0))
+                st = json.load(f)
+            p = int(st.get("poke", 0))
             self.poke = 0 if p <= 0 else max(POKE_MIN, min(3600, p))
+            self.longtx_answer = bool(st.get("longtx_answer", True))
         except (OSError, ValueError, TypeError, AttributeError):
             pass
+        self.state["longtx_answer"] = self.longtx_answer
         if self.poke:
             self.next_poke = time.time() + 30           # first poke shortly after start
 
@@ -242,7 +246,7 @@ class Service:
         try:
             os.makedirs(DATA, exist_ok=True)
             with open(SETTINGS + ".tmp", "w") as f:
-                json.dump({"poke": self.poke}, f)
+                json.dump({"poke": self.poke, "longtx_answer": self.longtx_answer}, f)
             os.replace(SETTINGS + ".tmp", SETTINGS)
         except OSError as ex:
             log.warning("could not save %s: %s", SETTINGS, ex)
@@ -560,6 +564,8 @@ class Service:
             why = "no key on this station (%s)" % LONGTX_KEY
         elif not hmac.compare_digest(hmac.new(key, frame[:n], hashlib.sha256).digest()[:8], frame[n:n + 8]):
             why = "wrong code"
+        elif not self.longtx_answer:
+            why = "answering switched off on this station (/longtx answer on)"
         elif not 5 <= dur <= 30:
             why = "length %d s not allowed (5-30)" % dur
         elif abs(now - ts) > LONGTX_WINDOW:
@@ -605,6 +611,18 @@ class Service:
         self.osc("lc;L=20;%s" % frame.hex())          # 20 = normal preamble: a plain frame
         log.info("long TX request sent: %d s", dur)
         return None
+
+    def longtx_answer_command(self, args):
+        a = args[0].lower() if args else ""
+        if a in ("on", "off"):
+            self.longtx_answer = a == "on"
+            self.save_settings()
+            self.state["longtx_answer"] = self.longtx_answer
+            self.broadcast({"type": "state", "state": self.state})
+            log.info("long-TX answering %s", a)
+        elif a:
+            return ["Use /longtx answer on, /longtx answer off, or /longtx answer to show it"]
+        return ["Answering long-TX requests from other stations: %s" % ("ON" if self.longtx_answer else "OFF")]
 
     async def _longtx_listen(self, t0, dur):
         await asyncio.sleep(dur + LONGTX_LISTEN)
@@ -721,11 +739,15 @@ class Service:
             log.info("command from the web chat: %s", text)
             self.cmd_reply(ws, text, self.poke_command(words[1:]))
             return None
+        if cmd == "/longtx" and len(words) > 1 and words[1].lower() == "answer":
+            log.info("command from the web chat: %s", text)
+            self.cmd_reply(ws, text, self.longtx_answer_command(words[2:]))
+            return None
         if cmd == "/longtx":
             dur = LONGTX_DEF
             if len(words) > 1:
                 if not words[1].isdigit() or not 5 <= int(words[1]) <= 30:
-                    self.cmd_reply(ws, text, ["Use /longtx or /longtx N (5-30 s)"])
+                    self.cmd_reply(ws, text, ["Use /longtx, /longtx N (5-30 s) or /longtx answer on|off"])
                     return None
                 dur = int(words[1])
             log.info("command from the web chat: %s", text)
@@ -775,6 +797,8 @@ class Service:
                 lines.append(t)
         if text.split()[0].lower() in ("/help", "/?"):
             lines += ["/longtx [N]  ask another lorachat station for an N s burst (5-30, default 5)",
+                      "/longtx answer on|off  answer other stations' long-TX requests, now %s"
+                      % ("on" if self.longtx_answer else "off"),
                       "/poke  send one %s now;  /poke on|off|N  automatic every N s (%d-3600, on = %d), now %s"
                       % (POKE_TEXT, POKE_MIN, POKE_DEFAULT, ("%d s" % self.poke) if self.poke else "off")]
         if ws is not None:

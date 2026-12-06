@@ -293,7 +293,7 @@ function showEvent(ev) {
 
 function drawDivider() {
     const s = state;
-    let t = `-- 869.525 SF12/125k -- My TX pwr ${s.power != null ? s.power + 'dBm' : '?'} -- duty ${((s.duty_ms || 0) / 36000).toFixed(1)}% `;
+    let t = `-- 869.525 SF12/125k -- My TX pwr ${s.power != null ? s.power + 'dBm' : '?'} -- LTX answer ${s.longtx_answer === false ? 'OFF' : 'on'} -- duty ${((s.duty_ms || 0) / 36000).toFixed(1)}% `;
     t += `-- rx ${s.rx || 0} tx ${s.tx || 0} bad ${s.bad || 0} `;
     if (!s.link) t += '-- HELTEC NOT CONNECTED ';
     document.getElementById('divider').textContent = t + '-'.repeat(200);
