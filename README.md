@@ -528,6 +528,8 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
   on this station", logged); `/longtx answer on` answers again (default);
   `/longtx answer` shows it. Kept in `/var/lib/lorachat/settings.json`, shown
   as `LTX answer on/OFF` in the chat status line and on the landing page.
+  The **LTX answer on / OFF** button left of *Pokes hidden* shows it too
+  (green = on, amber = off) and switches it with a click.
   Use it so that only one of two stations in range answers.
 - **Poke:** plain `/poke` sends one `!poke` straight away (the reply also
   shows the automatic setting and when the last poke went out). `/poke on`

@@ -134,7 +134,7 @@ body {
 
 <div id="meterbox">
     <canvas id="meter"></canvas>
-    <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="pokebtn" class="tbtn" type="button">Pokes hidden</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
+    <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="ltxbtn" class="tbtn" type="button">LTX answer on</button><button id="pokebtn" class="tbtn" type="button">Pokes hidden</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
 </div>
 
 <div id="log" class="m5only nopokes"></div>
@@ -298,7 +298,24 @@ function drawDivider() {
     if (!s.link) t += '-- HELTEC NOT CONNECTED ';
     document.getElementById('divider').textContent = t + '-'.repeat(200);
     document.getElementById('titletext').textContent = `LoRa simple chat  -  nick: ${s.nick || '?'} (${'{{HOST}}'})`;
+    drawLtx();
 }
+
+// ---------------------------------------------------------------- long-TX answering button
+// Shows whether this station answers other stations' long-TX requests; a click
+// switches it (same as typing /longtx answer on|off).
+const ltxBtn = document.getElementById('ltxbtn');
+function drawLtx() {
+    const on = state.longtx_answer !== false;
+    ltxBtn.textContent = on ? 'LTX answer on' : 'LTX answer OFF';
+    ltxBtn.classList.toggle('dim', !on);
+    ltxBtn.title = on ? 'This station answers long-TX requests from other stations. Click to stop answering.'
+                      : 'This station refuses long-TX requests from other stations. Click to answer them again.';
+}
+ltxBtn.onclick = () => {
+    if (!ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({type: 'send', text: `/longtx answer ${state.longtx_answer !== false ? 'off' : 'on'}`, reply: null}));
+};
 
 function limit() { return replyTo ? 107 : 116; }
 
