@@ -239,6 +239,7 @@ class Service:
         except (OSError, ValueError, TypeError, AttributeError):
             pass
         self.state["longtx_answer"] = self.longtx_answer
+        self.state["poke"] = self.poke
         if self.poke:
             self.next_poke = time.time() + 30           # first poke shortly after start
 
@@ -565,7 +566,7 @@ class Service:
         elif not hmac.compare_digest(hmac.new(key, frame[:n], hashlib.sha256).digest()[:8], frame[n:n + 8]):
             why = "wrong code"
         elif not self.longtx_answer:
-            why = "answering switched off on this station (/longtx answer on)"
+            why = "LTX is off"
         elif not 5 <= dur <= 30:
             why = "length %d s not allowed (5-30)" % dur
         elif abs(now - ts) > LONGTX_WINDOW:
@@ -663,6 +664,8 @@ class Service:
             self.osc("lc;S=-;" + POKE_TEXT.encode().hex())
             return ["Poke sent now (%s)" % POKE_TEXT, auto]
         self.save_settings()
+        self.state["poke"] = self.poke
+        self.broadcast({"type": "state", "state": self.state})
         if self.poke:
             self.next_poke = time.time() + 2               # first one right away
             return ["Poke every %d s (%s)" % (self.poke, POKE_TEXT)]
@@ -899,9 +902,11 @@ def rx_row(e):
     elif k == "bad":
         typ, m5 = RX_BAD.get(e.get("what"), e.get("what") or "bad frame"), False
     elif k == "longtx" and e.get("what") == "request":
-        typ, m5, text = "long-TX request", True, e.get("result", "")
+        typ, m5, text = "LTX request", True, e.get("result", "")
+        if text.startswith("answering switched off"):      # older log lines
+            text = "LTX is off"
     elif k == "longtx" and e.get("what") == "heard":
-        typ, m5 = "long-TX burst", True
+        typ, m5 = "LTX burst", True
     else:
         return None
     return {"ts": e.get("ts", 0), "time": e.get("time", ""), "nick": e.get("nick", ""), "type": typ,

@@ -451,7 +451,7 @@ The installer (Debian 13) installs `python3-serial`, `python3-aiohttp` and
 |---|---|
 | 80 | landing page: clock, Chat, Map and Signal log buttons, live Heltec status |
 | 8082 | browser chat in terminal style, works well on a phone; tap a message to reply |
-| 8083 | signal log: every received frame of a day with RSSI (with a level bar) and SNR, **newest at the top**, adds new ones every 3 s; summary line (count, RSSI min / median / max, median SNR); day picker; *M5 only / All frames* (other LoRa traffic and damaged frames in grey). Also linked from the chat page's title bar (**Signal log**) |
+| 8083 | signal log: every received frame of a day with RSSI (with a level bar) and SNR, **newest at the top**, adds new ones every 3 s; summary line (count, RSSI min / median / max, median SNR); day picker; *M5 only / All frames* (other LoRa traffic and damaged frames in grey); long-TX rows read `LTX request` / `LTX burst`; fits a phone screen. Also linked from the chat page's title bar (**Signal log**) |
 | 8081 | live map (Leaflet + OpenStreetMap): one coloured track per sender per day (the first in red), day picker, GPX downloads, **Delete track** (asks first; removes that day's position messages from the log and its GPX files, chat messages stay); refreshes every 15 s |
 
 Messages sent from the web page go out under the Heltec's nickname. **There is
@@ -475,8 +475,9 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
   belong to lorachatd itself, not the firmware, and work only from the web
   chat: `/longtx [N]` and `/poke`, `/poke on|off|N` (below); `/help` lists them too.
 - **Status line** above the input reads `-- 869.525 SF12/125k -- My TX pwr
-  -9dBm -- LTX answer on -- duty 0.3% -- rx 2 tx 3 bad 0`: **My TX pwr** is
-  this Heltec's transmit power, **LTX answer** the long-TX answering switch.
+  -9dBm -- LTX answer on -- auto poke off -- duty 0.3% -- rx 2 tx 3 bad 0`:
+  **My TX pwr** is this Heltec's transmit power, **LTX answer** the long-TX
+  answering switch, **auto poke** the automatic `!poke` interval.
 - **Up / Down** in the input line go through the lines sent from this browser
   (messages and commands, the last 50, kept in the browser): Up = earlier,
   Down = later, Down past the newest gives back the line being typed.
@@ -524,8 +525,7 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
   stations hearing the same request would most likely transmit at the same
   moment (both bursts overlap at the requester).
 - **Long-TX answering switch:** `/longtx answer off` makes this station refuse
-  other stations' (and Cardputers') long-TX requests ("answering switched off
-  on this station", logged); `/longtx answer on` answers again (default);
+  other stations' (and Cardputers') long-TX requests ("LTX is off", logged); `/longtx answer on` answers again (default);
   `/longtx answer` shows it. Kept in `/var/lib/lorachat/settings.json`, shown
   as `LTX answer on/OFF` in the chat status line and on the landing page.
   The **LTX answer on / OFF** button left of *Pokes hidden* shows it too
@@ -540,6 +540,11 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
   out (duty limit, channel busy, Heltec away) is tried again after 60 s. The
   other station's page shows it as its "last poke" under the meter: a steady
   test transmitter for aligning an antenna (`/poke 30` while aligning).
+- **Auto poke off / 5min / 10min / 30min**: the automatic `!poke` interval
+  of this station; each click steps off -> 5 -> 10 -> 30 min -> off (same as
+  `/poke 300`, `/poke 600`, `/poke 1800`, `/poke off`, button left of *LTX answer*; switching on sends the
+  first poke at once). An interval set with `/poke N` shows as e.g. `90s`;
+  the next click then switches it off.
 - **Pokes hidden / Pokes shown** button: `!poke` frames (see section 7) are
   hidden by default and never numbered; the newest one is shown under the
   meter either way.

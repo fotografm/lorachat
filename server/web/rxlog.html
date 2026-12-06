@@ -30,8 +30,8 @@ body {
 #wrap { flex: 1; overflow-y: auto; }
 table { border-collapse: collapse; width: 100%; }
 th.num { text-align: right; }
-th { position: sticky; top: 0; background: #0a140a; color: var(--amber); text-align: left; font-weight: bold; padding: 2px 6px; white-space: nowrap; }
-td { padding: 1px 6px; white-space: nowrap; border-bottom: 1px solid #0d1a0d; }
+th { position: sticky; top: 0; background: #0a140a; color: var(--amber); text-align: left; font-weight: bold; padding: 2px 3px; white-space: nowrap; }
+td { padding: 1px 3px; white-space: nowrap; border-bottom: 1px solid #0d1a0d; }
 td.num { text-align: right; }
 td.text { white-space: normal; word-break: break-word; color: #ccc; width: 40%; }
 tr.other td { color: #8a8a8a; }
@@ -40,13 +40,23 @@ tr.new td { animation: flash 2s ease-out; }
 .bar { display: inline-block; width: 120px; height: 10px; background: #0c1a0c; vertical-align: middle; position: relative; }
 .bar i { position: absolute; left: 0; top: 0; bottom: 0; }
 #table.m5only tr.other { display: none; }
+/* phones: smaller text, short bar, text column wraps */
+@media (max-width: 700px) {
+    body { font-size: 12px; }
+    #top { gap: 6px; }
+    #top .hint { display: none; }
+    .bar { width: 30px; }
+    td { white-space: normal; }
+    td.text { width: auto; overflow-wrap: anywhere; }
+    #sum { white-space: normal; }
+}
 #empty { color: var(--amber); padding: 10px 6px; }
 </style>
 </head>
 <body>
 <div id="top">
     <span class="host">{{HOST}}</span><span class="name">signal log</span>
-    <span>received frames, newest first</span>
+    <span class="hint">received frames, newest first</span>
     <span class="grow"></span>
     <select id="day" title="Day"></select>
     <button id="mode" class="tbtn" type="button">M5 only</button>
@@ -55,7 +65,7 @@ tr.new td { animation: flash 2s ease-out; }
 <div id="sum">&#8230;</div>
 <div id="wrap">
     <table id="table" class="m5only">
-        <thead><tr><th>Time</th><th>From</th><th>Type</th><th class="num">RSSI dBm</th><th>-130 &#8230; -50 dBm</th><th class="num">SNR dB</th><th>Text</th></tr></thead>
+        <thead><tr><th>Time</th><th>From</th><th>Type</th><th class="num" title="dBm">RSSI</th><th title="bar: -130 to -50 dBm">Level</th><th class="num" title="dB">SNR</th><th>Text</th></tr></thead>
         <tbody id="rows"></tbody>
     </table>
     <div id="empty" hidden>nothing received on this day</div>

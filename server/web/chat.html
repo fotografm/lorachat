@@ -134,7 +134,7 @@ body {
 
 <div id="meterbox">
     <canvas id="meter"></canvas>
-    <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="ltxbtn" class="tbtn" type="button">LTX answer on</button><button id="pokebtn" class="tbtn" type="button">Pokes hidden</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
+    <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="apokebtn" class="tbtn" type="button">Auto poke off</button><button id="ltxbtn" class="tbtn" type="button">LTX answer on</button><button id="pokebtn" class="tbtn" type="button">Pokes hidden</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
 </div>
 
 <div id="log" class="m5only nopokes"></div>
@@ -293,12 +293,13 @@ function showEvent(ev) {
 
 function drawDivider() {
     const s = state;
-    let t = `-- 869.525 SF12/125k -- My TX pwr ${s.power != null ? s.power + 'dBm' : '?'} -- LTX answer ${s.longtx_answer === false ? 'OFF' : 'on'} -- duty ${((s.duty_ms || 0) / 36000).toFixed(1)}% `;
+    let t = `-- 869.525 SF12/125k -- My TX pwr ${s.power != null ? s.power + 'dBm' : '?'} -- LTX answer ${s.longtx_answer === false ? 'OFF' : 'on'} -- auto poke ${pokeLabel(s.poke)} -- duty ${((s.duty_ms || 0) / 36000).toFixed(1)}% `;
     t += `-- rx ${s.rx || 0} tx ${s.tx || 0} bad ${s.bad || 0} `;
     if (!s.link) t += '-- HELTEC NOT CONNECTED ';
     document.getElementById('divider').textContent = t + '-'.repeat(200);
     document.getElementById('titletext').textContent = `LoRa simple chat  -  nick: ${s.nick || '?'} (${'{{HOST}}'})`;
     drawLtx();
+    drawAutoPoke();
 }
 
 // ---------------------------------------------------------------- long-TX answering button
@@ -315,6 +316,30 @@ function drawLtx() {
 ltxBtn.onclick = () => {
     if (!ws || ws.readyState !== 1) return;
     ws.send(JSON.stringify({type: 'send', text: `/longtx answer ${state.longtx_answer !== false ? 'off' : 'on'}`, reply: null}));
+};
+
+// ---------------------------------------------------------------- automatic poke button
+// Shows the automatic !poke interval; each click steps off -> 5 -> 10 -> 30 min -> off
+// (same as typing /poke 300, /poke 600, /poke 1800, /poke off).
+const POKE_STEPS = [0, 300, 600, 1800];
+const apokeBtn = document.getElementById('apokebtn');
+function pokeLabel(sec) {
+    if (!sec) return 'off';
+    return sec % 60 ? `${sec}s` : `${sec / 60}min`;
+}
+function drawAutoPoke() {
+    const p = state.poke || 0;
+    apokeBtn.textContent = `Auto poke ${pokeLabel(p)}`;
+    apokeBtn.classList.toggle('dim', !p);
+    apokeBtn.title = (p ? `This station sends !poke every ${pokeLabel(p)}.` : 'This station sends no automatic !poke.') +
+                     ' Click to step off / 5 / 10 / 30 min.';
+}
+apokeBtn.onclick = () => {
+    if (!ws || ws.readyState !== 1) return;
+    const p = state.poke || 0;
+    const i = POKE_STEPS.indexOf(p);                 // any other interval (from /poke N) goes to off
+    const next = i < 0 ? 0 : POKE_STEPS[(i + 1) % POKE_STEPS.length];
+    ws.send(JSON.stringify({type: 'send', text: next ? `/poke ${next}` : '/poke off', reply: null}));
 };
 
 function limit() { return replyTo ? 107 : 116; }
