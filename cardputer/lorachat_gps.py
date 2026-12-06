@@ -87,6 +87,7 @@ LONGTX_EXTRA  = 20      # ... at most burst length + this long in all
 # busy -> wait a random 1-5 s, up to 8 checks, then give up.
 CCA_SAMPLES, CCA_MIN_HITS, CCA_MARGIN_DB, CCA_TRIES = 8, 3, 6, 8
 CCA_BACKOFF = (1.0, 5.0)
+CCA_BACKOFF_LTX = (0.5, 1.5)   # long-TX request: retry sooner (gives up within ~12 s)
 FLOOR_N, FLOOR_EVERY = 100, 0.3   # noise floor = 20th percentile of the last 30 s
 HIST_N   = 50           # sent messages / commands kept for Fn+F / Fn+X
 M_MIN, M_MAX, M_HIST, M_TAU = -130.0, -50.0, 5.0, 0.1   # meter scale dBm, comb s, decay s
@@ -1013,6 +1014,9 @@ class App:
         self.longtx_now = False
         self.poke_now = False           # plain /poke: send one at once
         self.txing = False
+        self.on_air = False             # radio actually transmitting (not just waiting for a clear channel)
+        self.cca_info = {}              # peak / floor of the last channel check
+        self.tx_fail = ""               # why the last transmit() gave up
 
     def mark(self):
         self.dirty.set()
@@ -1063,14 +1067,15 @@ class App:
             self.mark()
             return False
 
-    async def transmit(self, text, retry=True, frame=None):
+    async def transmit(self, text, retry=True, frame=None, backoff=CCA_BACKOFF):
         self.txing = True
+        self.tx_fail = ""
         try:
-            return await self._transmit(text, retry, frame)
+            return await self._transmit(text, retry, frame, backoff)
         finally:
             self.txing = False
 
-    async def _transmit(self, text, retry=True, frame=None):
+    async def _transmit(self, text, retry=True, frame=None, backoff=CCA_BACKOFF):
         st, r = self.st, self.radio
         if not self.check_radio():
             st.add(RED, "TX failed: " + text[:30])
@@ -1089,13 +1094,18 @@ class App:
                     break
                 st.busy += 1
                 tries += 1
+                info = self.cca_info
+                self.log.add({"kind": "busy", "for": text[:40], "why": why, "try": tries,
+                              "peak": info.get("peak"), "floor": info.get("floor")})
                 if tries >= CCA_TRIES:
                     st.cca_note = ""
                     st.add(RED, "%s not sent (channel busy %d times: %s): %s"
                            % (time.strftime("%H:%M"), CCA_TRIES, why, text[:40]))
+                    self.log.add({"kind": "not_sent", "for": text[:40], "reason": "channel busy %d times" % CCA_TRIES})
+                    self.tx_fail = "channel busy %d times" % CCA_TRIES
                     r.start_rx()
                     return False
-                wait = random.uniform(*CCA_BACKOFF)
+                wait = random.uniform(*backoff)
                 st.cca_note = "channel busy (%s), check %d/%d in %.1f s" % (why, tries + 1, CCA_TRIES, wait)
                 st.say(st.cca_note, wait)
                 self.mark()
@@ -1105,18 +1115,22 @@ class App:
             t0 = now()
             while r.receiving() and now() - t0 < 6:  # don't talk over an incoming frame
                 await asyncio.sleep(0.05)
-        r.start_tx(frame)
-        t0 = now()
-        ok = False
-        while now() - t0 < air + 2.0:
-            if r.dio1() and r.irq() & SX1262.TX_DONE:
-                ok = True
-                break
-            await asyncio.sleep(0.01)
+        self.on_air = True
+        try:
+            r.start_tx(frame)
+            t0 = now()
+            ok = False
+            while now() - t0 < air + 2.0:
+                if r.dio1() and r.irq() & SX1262.TX_DONE:
+                    ok = True
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            self.on_air = False
         r.start_rx()
         if not ok:
             if retry and self.check_radio(force=True):
-                return await self._transmit(text, retry=False, frame=frame)
+                return await self._transmit(text, retry=False, frame=frame, backoff=backoff)
             st.add(RED, "TX failed: " + text[:30])
             return False
         st.txlog.append((t0, air))
@@ -1177,11 +1191,14 @@ class App:
             if ev:
                 self.handle_rx(ev)
                 self.mark()
-            await asyncio.sleep(0.05)
+            if self.st.meter:             # signal view stays live while waiting for a clear channel
+                self.meter_tick()
+            self.sample_floor()
+            await asyncio.sleep(0.02)
 
     def sample_floor(self):
         st = self.st
-        if now() - st.floor_t < FLOOR_EVERY or self.txing or self.radio.receiving():
+        if now() - st.floor_t < FLOOR_EVERY or self.on_air or self.radio.receiving():
             return
         st.floor_t = now()
         try:
@@ -1192,11 +1209,13 @@ class App:
     async def channel_busy(self):
         """Why the channel is busy, or "" if clear (radio then in standby, ready to send)."""
         st, r = self.st, self.radio
+        self.cca_info = {}
         if r.receiving():
             return "frame arriving"
         if r.dio1():
             return "frame just received"
         nf = st.noise_floor()
+        self.cca_info = {"floor": None if nf is None else round(nf, 1)}
         if nf is not None:
             hits, peak = 0, -200.0
             for _ in range(CCA_SAMPLES):
@@ -1205,6 +1224,7 @@ class App:
                 if v > nf + st.ccam:
                     hits += 1
                 await asyncio.sleep(0.01)
+            self.cca_info["peak"] = round(peak, 1)
             if hits >= CCA_MIN_HITS:
                 return "signal %.0f dBm, floor %.0f" % (peak, nf)
         r.start_cad()
@@ -1253,7 +1273,7 @@ class App:
         m.until = now() + dur + LONGTX_EXTRA
         head = b"LTX\x02" + int(time.time()).to_bytes(4, "big") + bytes([dur])
         frame = head + hmac.new(key, head, hashlib.sha256).digest()[:8]
-        if await self.transmit("long TX request", frame=frame):
+        if await self.transmit("long TX request", frame=frame, backoff=CCA_BACKOFF_LTX):
             m.phase = "listen"
             m.note = time.strftime("%H:%M:%S")
             m.start = now()
@@ -1261,7 +1281,7 @@ class App:
             self.log.add({"kind": "longtx_req", "dur": dur})
         else:
             m.phase = "failed"
-            m.note = "request not sent (duty limit or radio)"
+            m.note = "request not sent (%s)" % (self.tx_fail or "duty limit or radio")
             m.until = now() + 3
 
     def toggle_watch(self):
@@ -1280,7 +1300,7 @@ class App:
     def meter_tick(self):
         """While the meter view is open: one RSSI reading per radio-loop pass (~20 ms)."""
         st, m = self.st, self.st.meter
-        if not self.txing:
+        if not self.on_air:
             try:
                 m.add(self.radio.rssi_inst())
             except Exception:
@@ -1288,7 +1308,7 @@ class App:
         t = now()
         if m.phase == "listen" and not m.result and m.signal():
             m.until = min(max(m.until, t + 1.5), m.start + m.dur + LONGTX_EXTRA)
-        if t >= m.until:
+        if t >= m.until and m.phase != "send":     # "send" ends when the request goes out or gives up
             if m.phase == "listen" and not m.result:
                 st.add(AMBER, time.strftime("%H:%M ") + "long TX: no burst received (max %s dBm, floor %s)"
                        % (d3(m.max), d3(m.floor())))

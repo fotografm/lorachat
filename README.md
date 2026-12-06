@@ -817,6 +817,14 @@ tries again after a random 1-5 s, at most 8 times; frames arriving meanwhile
 are still received. After 8 busy checks it gives up with a red "not sent"
 line, and a typed message goes back into the input line.
 
+A **long-TX request** (Fn+Tab, `/longtx`) retries sooner, after a random
+0.5-1.5 s, so it gives up within about 7 s instead of up to 40 s.
+
+Every busy check is written to the day's `.jsonl` log as
+`{"kind": "busy", "for": "!poke", "why": "signal -90 dBm, floor -105", "try": 2, "peak": -90.0, "floor": -105.0}`,
+and a give-up as `{"kind": "not_sent", "for": ..., "reason": "channel busy 8 times"}`,
+so you can see afterwards what kept the channel busy.
+
 ### Long-TX test and signal view
 
 For aligning the Cardputer's antenna (or a directional one on it) towards
@@ -842,6 +850,11 @@ Esc back to chat   Fn+Tab new request
   1 s; the blue mark is the noise floor.
 - The comb's floor is fixed when the view opens, so a long burst does not
   drag the scale up with it.
+- If the channel is busy when you press Fn+Tab, the view is already live
+  while the app waits to send the request: the bottom line shows
+  "channel busy (signal -90 dBm, floor -105), check 2/8 in 0.9 s", and the
+  readout, bar and comb show the level that is blocking it. If it gives up,
+  the view says "request not sent (channel busy 8 times)".
 - While the view is open the app sends nothing (messages wait in the queue),
   so it cannot talk over the burst.
 - It goes back to the chat by itself N + 5 s after the request went out
@@ -918,7 +931,9 @@ One pair of files per day in `~/lorachat/`:
 ```
 YYYY-MM-DD.gpx     own track (a point every 15 s when moved 10 m, at least every 5 min)
                    + every received position as a waypoint
-YYYY-MM-DD.jsonl   every message sent and received, every track point
+YYYY-MM-DD.jsonl   every message sent and received, every track point,
+                   long-TX requests and bursts, channel-busy checks
+                   ("busy") and messages given up ("not_sent")
 ```
 
 ### Radio reset recovery
