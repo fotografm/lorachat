@@ -1,7 +1,7 @@
 #!/bin/bash
 # install-server.sh - install the always-on lorachat service (lorachatd) on a
 # Debian 13 machine or container with the Heltec V3 on /dev/ttyUSB0.
-# Web pages: :80 landing, :8081 map, :8082 chat. Data: /var/lib/lorachat.
+# Web pages: :80 landing, :8081 map, :8082 chat, :8083 signal log. Data: /var/lib/lorachat.
 # Run as root from the repository:  server/install-server.sh
 set -eu
 cd "$(dirname "$0")"
@@ -18,4 +18,4 @@ systemctl enable lorachatd
 systemctl restart lorachatd
 sleep 2
 systemctl --no-pager --lines=5 status lorachatd || true
-echo "Pages: http://<this host>/ (landing), :8081 (map), :8082 (chat). Terminal: lorachat"
+echo "Pages: http://<this host>/ (landing), :8081 (map), :8082 (chat), :8083 (signal log). Terminal: lorachat"

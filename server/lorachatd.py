@@ -8,7 +8,8 @@
   DATA/gpx/YYYY-MM-DD_<nick>.gpx (one GPX track per sender per day).
 - Offers a virtual serial port (RUN/tty) so picocom ("lorachat") still shows
   the Heltec's own terminal screen, with the side channel removed.
-- Web: landing page (:80), live map (:8081), browser chat (:8082).
+- Web: landing page (:80), live map (:8081), browser chat (:8082),
+  signal log (:8083).
 
 Copyright (c) 2026 fotografm. MIT License, see LICENSE.
 """
@@ -37,6 +38,7 @@ HOST = os.environ.get("LORACHAT_HOST") or socket.gethostname().split("-")[0]
 LANDING_PORT = int(os.environ.get("LORACHAT_LANDING_PORT", "80"))
 MAP_PORT = int(os.environ.get("LORACHAT_MAP_PORT", "8081"))
 CHAT_PORT = int(os.environ.get("LORACHAT_CHAT_PORT", "8082"))
+RXLOG_PORT = int(os.environ.get("LORACHAT_RXLOG_PORT", "8083"))   # signal log page
 HISTORY = 400            # events sent to a new chat page
 
 # Long-TX test: a Cardputer asks for a burst to align its antenna. Hidden frame:
@@ -48,6 +50,17 @@ LONGTX_WINDOW = int(os.environ.get("LORACHAT_LONGTX_WINDOW", "7200"))   # s, Car
 LONGTX_SYMBOL_S = 0.032768   # one SF12/125 kHz symbol; the burst = this many preamble symbols
 LONGTX_GAP = 20          # s, at least this long after the end of a burst
 LONGTX_DUTY_MAX_MS = 288000   # no burst when more than 8 % of the hour is already used
+LONGTX_DEF = 5           # s, plain /longtx from the web chat; /longtx N = 5-30 s
+LONGTX_LISTEN = 12       # s after the burst should have ended: "no burst heard"
+DUTY_LIMIT_MS = 360000   # the firmware's own limit: 10 % of the hour
+
+# Poke: "!poke" keep-alive / test frame, as the Cardputer sends it. /poke on|off|N
+# from the web chat; the setting is kept in DATA/settings.json. Default off.
+POKE_TEXT = "!poke"
+POKE_DEFAULT = 300       # s, /poke on
+POKE_MIN = 30            # shortest interval (about 5 % of the 10 % duty limit)
+POKE_RETRY = 60          # s, try again when the poke did not go out
+SETTINGS = os.path.join(DATA, "settings.json")
 
 MAX_NICK, MAX_MSG, MAX_REPLY_MSG = 10, 116, 107
 
@@ -205,8 +218,34 @@ class Service:
         self.longtx_used = {}                   # request times already served (no replays)
         self.longtx_last = 0.0
         self.longtx_last_dur = 0
+        self.longtx_asked = None                # (time, seconds) of our own request to another station
+        self.longtx_heard = False
+        self.poke = 0                           # s between pokes, 0 = off
+        self.next_poke = 0.0
+        self.last_poke = ""                     # clock time of the last poke that went out
+        self.load_settings()
         for e in recent_events(2000):
             self.remember(e)
+
+    # ---- settings kept over restarts
+    def load_settings(self):
+        try:
+            with open(SETTINGS) as f:
+                p = int(json.load(f).get("poke", 0))
+            self.poke = 0 if p <= 0 else max(POKE_MIN, min(3600, p))
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        if self.poke:
+            self.next_poke = time.time() + 30           # first poke shortly after start
+
+    def save_settings(self):
+        try:
+            os.makedirs(DATA, exist_ok=True)
+            with open(SETTINGS + ".tmp", "w") as f:
+                json.dump({"poke": self.poke}, f)
+            os.replace(SETTINGS + ".tmp", SETTINGS)
+        except OSError as ex:
+            log.warning("could not save %s: %s", SETTINGS, ex)
 
     # ---- helpers
     def remember(self, e):
@@ -463,8 +502,25 @@ class Service:
                 ev.update(kind="longtx", what="burst", nick=self.state.get("nick", ""))
                 self.record(ev)
                 return
+            if kind == "TX" and len(frame) == 17 and frame[:4] == b"LTX\x02":   # our own request went out
+                ev.update(kind="longtx", what="asked", dur=frame[8])
+                self.longtx_asked = (now, frame[8])
+                self.longtx_heard = False
+                asyncio.ensure_future(self._longtx_listen(now, frame[8]))
+                self.record(ev)
+                return
+            if kind == "RX" and frame[:4] == b"LTXR":    # a station's burst (for us or for a Cardputer)
+                ev.update(kind="longtx", what="heard", nick=clean(frame[4:]) or "?")
+                if self.longtx_asked and now - self.longtx_asked[0] < self.longtx_asked[1] + LONGTX_LISTEN + 30:
+                    self.longtx_heard = True
+                self.record(ev)
+                return
             nick, body, reply = decode(frame)
             ev["text"] = clean(body)
+            if kind == "TX" and nick is not None and ev["text"] == POKE_TEXT:
+                self.last_poke = ev["time"]
+                if self.poke:
+                    self.next_poke = now + self.poke
             if nick is None:
                 ev["nick"] = "?"
                 ev["raw"] = hx
@@ -530,6 +586,70 @@ class Service:
             log.info("long TX request accepted (clock skew %d s)", ev["skew"])
         self.record(ev)
 
+    # ---- long-TX request to another station (from the web chat)
+    def longtx_send(self, dur):
+        """Ask another lorachat station (same key) for a dur s burst: the same
+        hidden 17 byte v2 request the Cardputer sends, at the normal preamble."""
+        key = self.longtx_key()
+        if not key:
+            return "No long-TX key on this station (%s)" % LONGTX_KEY
+        if not self.ser:
+            return "Heltec not connected"
+        if self.longtx_asked and time.time() - self.longtx_asked[0] < self.longtx_asked[1] + LONGTX_GAP:
+            return "Wait for the last request to finish (%d s)" % (
+                self.longtx_asked[0] + self.longtx_asked[1] + LONGTX_GAP - time.time() + 1)
+        if self.state.get("duty_ms", 0) + 1500 > DUTY_LIMIT_MS:
+            return "Duty cycle limit reached, try again later"
+        head = b"LTX\x02" + int(time.time()).to_bytes(4, "big") + bytes([dur])
+        frame = head + hmac.new(key, head, hashlib.sha256).digest()[:8]
+        self.osc("lc;L=20;%s" % frame.hex())          # 20 = normal preamble: a plain frame
+        log.info("long TX request sent: %d s", dur)
+        return None
+
+    async def _longtx_listen(self, t0, dur):
+        await asyncio.sleep(dur + LONGTX_LISTEN)
+        if self.longtx_asked and self.longtx_asked[0] == t0 and not self.longtx_heard:
+            now = time.time()
+            self.record({"ts": round(now, 1), "date": today(), "time": time.strftime("%H:%M:%S", time.localtime(now)),
+                         "kind": "longtx", "what": "none", "dur": dur})
+
+    # ---- poke
+    async def poke_task(self):
+        while True:
+            await asyncio.sleep(1)
+            now = time.time()
+            if self.poke and now >= self.next_poke:
+                # the TX event moves next_poke on by the full interval; this is the retry
+                self.next_poke = now + min(self.poke, POKE_RETRY)
+                if self.ser and self.state.get("duty_ms", 0) + 1500 < DUTY_LIMIT_MS:
+                    self.osc("lc;S=-;" + POKE_TEXT.encode().hex())
+
+    def poke_command(self, args):
+        a = args[0].lower() if args else ""
+        if a in ("off", "0"):
+            self.poke = 0
+        elif a == "on":
+            self.poke = POKE_DEFAULT
+        elif a.isdigit() and POKE_MIN <= int(a) <= 3600:
+            self.poke = int(a)
+        elif a:
+            return ["Use /poke (one now), /poke on, /poke off or /poke N (%d-3600 s)" % POKE_MIN]
+        else:                                    # plain /poke: send one now
+            auto = "Automatic pokes: %s%s" % (("every %d s" % self.poke) if self.poke else "off",
+                                               ", last sent %s" % self.last_poke if self.last_poke else "")
+            if not self.ser:
+                return ["Poke not sent: Heltec not connected", auto]
+            if self.state.get("duty_ms", 0) + 1500 > DUTY_LIMIT_MS:
+                return ["Poke not sent: duty cycle limit reached", auto]
+            # a TX event of !poke also restarts the automatic interval from now
+            self.osc("lc;S=-;" + POKE_TEXT.encode().hex())
+            return ["Poke sent now (%s)" % POKE_TEXT, auto]
+        self.save_settings()
+        if self.poke:
+            self.next_poke = time.time() + 2               # first one right away
+            return ["Poke every %d s (%s)" % (self.poke, POKE_TEXT)]
+        return ["Poke off"]
+
     def record(self, ev):
         append_event(ev)
         self.remember(ev)
@@ -593,9 +713,26 @@ class Service:
         Ctrl+U first clears the typing line (a half-typed line in a lorachat
         terminal is lost). The firmware's reply lines are captured for 2 s and
         sent back to the web client that asked."""
-        cmd = text.split()[0].lower()
+        words = text.split()
+        cmd = words[0].lower()
         if cmd in ("/exit", "/quit"):
             return f"{cmd} only works in the lorachat terminal"
+        if cmd == "/poke":                       # handled here, not by the firmware
+            log.info("command from the web chat: %s", text)
+            self.cmd_reply(ws, text, self.poke_command(words[1:]))
+            return None
+        if cmd == "/longtx":
+            dur = LONGTX_DEF
+            if len(words) > 1:
+                if not words[1].isdigit() or not 5 <= int(words[1]) <= 30:
+                    self.cmd_reply(ws, text, ["Use /longtx or /longtx N (5-30 s)"])
+                    return None
+                dur = int(words[1])
+            log.info("command from the web chat: %s", text)
+            err = self.longtx_send(dur)
+            self.cmd_reply(ws, text, [err] if err else
+                           ["Long TX request sent: asking for a %d s burst, watch the meter" % dur])
+            return None
         if len(text) > 200:
             return "Command too long"
         if not self.ser:
@@ -614,6 +751,11 @@ class Service:
         asyncio.ensure_future(self._command_reply(text, ws))
         return None
 
+    def cmd_reply(self, ws, text, lines):
+        if ws is not None:
+            asyncio.ensure_future(self._send(ws, json.dumps({"type": "cmd", "command": text, "lines": lines},
+                                                            ensure_ascii=False)))
+
     async def _command_reply(self, text, ws):
         await asyncio.sleep(2.0)
         raw = bytes(self.capture or b"").decode("utf-8", "replace")
@@ -631,6 +773,10 @@ class Service:
                 lines[-1] += " " + t
             elif t not in lines:
                 lines.append(t)
+        if text.split()[0].lower() in ("/help", "/?"):
+            lines += ["/longtx [N]  ask another lorachat station for an N s burst (5-30, default 5)",
+                      "/poke  send one %s now;  /poke on|off|N  automatic every N s (%d-3600, on = %d), now %s"
+                      % (POKE_TEXT, POKE_MIN, POKE_DEFAULT, ("%d s" % self.poke) if self.poke else "off")]
         if ws is not None:
             await self._send(ws, json.dumps({"type": "cmd", "command": text, "lines": lines}, ensure_ascii=False))
 
@@ -706,6 +852,59 @@ class Service:
                                                "Content-Disposition": f'attachment; filename="{name}"'})
 
 
+# ------------------------------------------------------------------ signal log page
+
+
+RX_BAD = {"CRC": "CRC error", "HDR": "header error", "LOST": "lost frame"}
+
+
+def rx_row(e):
+    """One row of the signal log page for a logged event, or None (not received)."""
+    k = e.get("kind")
+    text = ""
+    if k == "rx":
+        text = e.get("text", "")
+        if e.get("nick") == "?":
+            typ, m5 = "other LoRa", False
+        elif text.strip() == "!poke":
+            typ, m5 = "poke", True
+        elif e.get("pos"):
+            typ, m5 = "position", True
+        else:
+            typ, m5 = "chat", True
+    elif k == "bad":
+        typ, m5 = RX_BAD.get(e.get("what"), e.get("what") or "bad frame"), False
+    elif k == "longtx" and e.get("what") == "request":
+        typ, m5, text = "long-TX request", True, e.get("result", "")
+    elif k == "longtx" and e.get("what") == "heard":
+        typ, m5 = "long-TX burst", True
+    else:
+        return None
+    return {"ts": e.get("ts", 0), "time": e.get("time", ""), "nick": e.get("nick", ""), "type": typ,
+            "rssi": e.get("rssi"), "snr": e.get("snr"), "text": text, "m5": m5}
+
+
+async def api_rxdays(request):
+    days = log_days()
+    if today() not in days:
+        days.append(today())
+    return web.json_response({"days": days, "today": today()})
+
+
+async def api_rx(request):
+    """Received frames of one day, oldest first; after = only newer than this time stamp."""
+    day = request.query.get("day", today())
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise web.HTTPBadRequest()
+    try:
+        after = float(request.query.get("after", "0"))
+    except ValueError:
+        raise web.HTTPBadRequest()
+    rows = [r for r in (rx_row(e) for e in read_day(day) if e.get("ts", 0) > after) if r]
+    return web.json_response({"day": day, "today": today(), "rows": rows},
+                             headers={"Cache-Control": "no-store"})
+
+
 # ------------------------------------------------------------------ web apps
 
 
@@ -723,7 +922,8 @@ def page(name):
     async def handler(request):
         with open(os.path.join(WEB, name), encoding="utf-8") as f:
             text = f.read().replace("{{HOST}}", HOST).replace("{{CHAT_PORT}}", str(CHAT_PORT)) \
-                           .replace("{{MAP_PORT}}", str(MAP_PORT)).replace("{{PAGE_VER}}", page_version(name))
+                           .replace("{{MAP_PORT}}", str(MAP_PORT)).replace("{{PAGE_VER}}", page_version(name)) \
+                           .replace("{{RXLOG_PORT}}", str(RXLOG_PORT))
         # no-store: browsers (Android Chrome) must not show a kept copy of an old version
         return web.Response(text=text, content_type="text/html", headers={"Cache-Control": "no-store"})
     return handler
@@ -756,13 +956,19 @@ async def main():
     mapapp.router.add_post("/api/delete_track", svc.api_delete_track)
     mapapp.router.add_get("/textsize.js", textsize)
 
-    for app, port in ((landing, LANDING_PORT), (chat, CHAT_PORT), (mapapp, MAP_PORT)):
+    rxapp = web.Application()
+    rxapp.router.add_get("/", page("rxlog.html"))
+    rxapp.router.add_get("/api/days", api_rxdays)
+    rxapp.router.add_get("/api/rx", api_rx)
+    rxapp.router.add_get("/textsize.js", textsize)
+
+    for app, port in ((landing, LANDING_PORT), (chat, CHAT_PORT), (mapapp, MAP_PORT), (rxapp, RXLOG_PORT)):
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", port).start()
         log.info("listening on :%d", port)
 
-    await asyncio.gather(svc.serial_task(), svc.watch_pty(), svc.meter_task())
+    await asyncio.gather(svc.serial_task(), svc.watch_pty(), svc.meter_task(), svc.poke_task())
 
 
 if __name__ == "__main__":

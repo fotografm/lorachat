@@ -35,8 +35,8 @@ body {
 #clock-time { font-size: 36px; letter-spacing: 4px; color: #3a8a3a; }
 #clock-date { font-size: 11px; letter-spacing: 3px; color: #ccc; text-transform: uppercase; }
 
-#main-btn-row { display: flex; gap: 14px; width: 100%; max-width: 520px; }
-#btn-chat, #btn-map {
+#main-btn-row { display: flex; gap: 14px; width: 100%; max-width: 640px; }
+#btn-chat, #btn-map, #btn-rx {
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -56,6 +56,9 @@ body {
 .btn-icon { font-size: 30px; }
 .btn-label { font-size: 13px; letter-spacing: 2px; text-transform: uppercase; color: #8888cc; }
 #btn-map .btn-label { color: #4aaa7a; }
+#btn-rx { background: #1a1408; border: 2px solid #4a3a1a; }
+#btn-rx:hover { background: #221a0a; border-color: #8a6a2a; }
+#btn-rx .btn-label { color: #ffc83c; }
 .btn-sub { font-size: 10px; letter-spacing: 1px; color: #666; text-transform: uppercase; }
 
 #info {
@@ -94,6 +97,11 @@ body {
         <span class="btn-label">Map</span>
         <span class="btn-sub">GPS tracks &middot; Port {{MAP_PORT}}</span>
     </a>
+    <a id="btn-rx" href="#" target="_blank">
+        <span class="btn-icon">&#x1F4F6;</span>
+        <span class="btn-label">Signal log</span>
+        <span class="btn-sub">Received levels &middot; Port {{RXLOG_PORT}}</span>
+    </a>
 </div>
 
 <div id="info">
@@ -108,6 +116,7 @@ body {
 const h = window.location.hostname;
 document.getElementById('btn-chat').href = `http://${h}:{{CHAT_PORT}}`;
 document.getElementById('btn-map').href  = `http://${h}:{{MAP_PORT}}`;
+document.getElementById('btn-rx').href   = `http://${h}:{{RXLOG_PORT}}`;
 document.getElementById('st-ip').textContent = h;
 
 const DAYS   = ['SUN','MON','TUE','WED','THU','FRI','SAT'];

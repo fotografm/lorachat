@@ -44,6 +44,10 @@ body {
     font: inherit; font-weight: bold; padding: 1px 8px; margin: 0 6px; cursor: pointer; flex: none;
 }
 #mode.all { color: var(--amber); border-color: var(--amber); }
+#rxlink {
+    background: var(--bg); color: var(--green); border: 1px solid var(--green); text-decoration: none;
+    font-weight: bold; padding: 1px 8px; margin: 0 0 0 6px; flex: none;
+}
 #log.m5only .other { display: none; }
 .other { color: #9a9a9a; }
 .other .sub { color: #6a6a6a; }
@@ -125,7 +129,7 @@ body {
 <body>
 
 <div id="title" class="bar">
-    <span class="host">{{HOST}}</span><span class="name">lorachat</span><span class="rest" id="titletext">LoRa simple chat ({{HOST}})</span><button id="mode" type="button">M5 chat only</button>
+    <span class="host">{{HOST}}</span><span class="name">lorachat</span><span class="rest" id="titletext">LoRa simple chat ({{HOST}})</span><a id="rxlink" href="#" target="_blank" title="Log of received signal strengths, newest first (port {{RXLOG_PORT}})">Signal log</a><button id="mode" type="button">M5 chat only</button>
 </div>
 
 <div id="meterbox">
@@ -154,6 +158,7 @@ const stX = document.getElementById('stx');
 const stCount = document.getElementById('stcount');
 const MAP = `http://${h}:{{MAP_PORT}}/`;
 const modeEl = document.getElementById('mode');
+document.getElementById('rxlink').href = `http://${location.hostname}:{{RXLOG_PORT}}/`;
 
 let ws = null;
 let state = {};
@@ -237,9 +242,15 @@ function showEvent(ev) {
         lastDay = ev.date;
         add(`&#9472;&#9472; ${esc(ev.date)} &#9472;&#9472;`, 'day');
     }
-    if (ev.kind === 'longtx') {               // antenna test burst for a Cardputer
+    if (ev.kind === 'longtx') {               // antenna test burst
         if (ev.what === 'request')
             add(`    ${esc(ev.time)} long TX request ${ev.dur || 5} s (${ev.rssi} dBm  SNR ${ev.snr} dB, sender clock ${ev.skew >= 0 ? '+' : ''}${ev.skew} s): ${esc(ev.result)}`, 'info');
+        else if (ev.what === 'asked')
+            add(`    ${esc(ev.time)} long TX request sent: asking another station for a ${ev.dur} s burst`, 'info');
+        else if (ev.what === 'heard')
+            add(`    ${esc(ev.time)} long TX burst heard from &lt;${esc(ev.nick)}&gt;  ${ev.rssi} dBm  SNR ${ev.snr} dB`, 'info');
+        else if (ev.what === 'none')
+            add(`    ${esc(ev.time)} no long TX burst heard (asked for ${ev.dur} s)`, 'info');
         else
             add(`    ${esc(ev.time)} long TX burst sent, ${((ev.air_ms || 0) / 1000).toFixed(1)} s on air`, 'info');
         return;
@@ -282,7 +293,7 @@ function showEvent(ev) {
 
 function drawDivider() {
     const s = state;
-    let t = `-- 869.525 SF12/125k ${s.power != null ? s.power + 'dBm' : '?'} -- duty ${((s.duty_ms || 0) / 36000).toFixed(1)}% `;
+    let t = `-- 869.525 SF12/125k -- My TX pwr ${s.power != null ? s.power + 'dBm' : '?'} -- duty ${((s.duty_ms || 0) / 36000).toFixed(1)}% `;
     t += `-- rx ${s.rx || 0} tx ${s.tx || 0} bad ${s.bad || 0} `;
     if (!s.link) t += '-- HELTEC NOT CONNECTED ';
     document.getElementById('divider').textContent = t + '-'.repeat(200);
@@ -331,23 +342,73 @@ function send() {
     if (!/^[\x20-\x7e]*$/.test(t)) { setStatus('Only plain ASCII characters can be sent (no umlauts or emoji)', 6000); return; }
     if (t.startsWith('/')) {                   // firmware command, not a message
         ws.send(JSON.stringify({type: 'send', text: t, reply: null}));
+        histAdd(t);
         add(`&gt; ${esc(t)}`, 'info');
         textEl.value = '';
         setStatus('Command sent…', 4000);
         return;
     }
     ws.send(JSON.stringify({type: 'send', text: t, reply: replyTo ? replyTo.id : null}));
+    histAdd(t);
     sendEl.disabled = true;
     setStatus('Sending…');
     pendingText = t;
 }
 let pendingText = null;
 sendEl.onclick = send;
+// ---------------------------------------------------------------- sent-line history
+// Up / Down in the input line: earlier lines sent from this browser (messages
+// and commands), newest first; Down past the newest gives back the line being typed.
+const HIST_KEY = 'lorachat-history', HIST_MAX = 50;
+let hist = [];
+try { hist = JSON.parse(localStorage.getItem(HIST_KEY)) || []; } catch (e) { hist = []; }
+let histPos = -1, histDraft = '';
+function histAdd(t) {
+    hist = hist.filter(x => x !== t);
+    hist.push(t);
+    if (hist.length > HIST_MAX) hist = hist.slice(-HIST_MAX);
+    try { localStorage.setItem(HIST_KEY, JSON.stringify(hist)); } catch (e) {}
+    histPos = -1;
+}
+function histMove(d) {                     // d = -1: older (Up), +1: newer (Down)
+    if (!hist.length) return;
+    if (histPos === -1) {
+        if (d > 0) return;
+        histDraft = textEl.value;
+        histPos = hist.length;
+    }
+    histPos = Math.max(0, histPos + d);
+    if (histPos >= hist.length) { histPos = -1; textEl.value = histDraft; }
+    else textEl.value = hist[histPos];
+    const n = textEl.value.length;
+    textEl.setSelectionRange(n, n);
+    drawStatus();
+}
+
 textEl.addEventListener('keydown', e => {
+    if (e.key === 'ArrowUp') { e.preventDefault(); histMove(-1); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); histMove(1); return; }
     if (e.key === 'Enter') { e.preventDefault(); send(); }
     if (e.key === 'Escape') clearReply();
 });
 textEl.addEventListener('input', drawStatus);
+
+// ---------------------------------------------------------------- keep typing in the input line
+// Buttons never take the focus (a click still works), and a key pressed while
+// the focus is elsewhere (after clicking in the chat, say) goes to the input line.
+document.querySelectorAll('button').forEach(b => b.addEventListener('mousedown', e => e.preventDefault()));
+document.addEventListener('keydown', e => {
+    if (e.target === textEl || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key.length === 1 || ['Enter', 'Backspace', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+        textEl.focus();
+        if (e.key.length !== 1) {               // these act on the input line, not the page
+            e.preventDefault();
+            textEl.dispatchEvent(new KeyboardEvent('keydown', {key: e.key}));
+            if (e.key === 'Backspace') { textEl.value = textEl.value.slice(0, -1); drawStatus(); }
+        }
+    }
+});
+const desktop = !window.matchMedia('(pointer: coarse)').matches;   // phones: no keyboard pop-up
 
 // ---------------------------------------------------------------- live signal meter
 // The Heltec sends its instantaneous RSSI every 20 ms while a page has the meter
@@ -491,6 +552,7 @@ function connect() {
             drawPokeInfo();
             sendEl.disabled = false;
             meterTell();
+            if (desktop) textEl.focus();
         } else if (m.type === 'm') {
             meterSample(m.v, m.ms);
         } else if (m.type === 'event') {

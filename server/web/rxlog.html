@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{HOST}} signal log</title>
+<style>
+:root { --green: #50ff50; --amber: #ffc83c; --red: #ff2828; }
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: #000; }
+body {
+    color: #fff;
+    font: 14px/1.35 "DejaVu Sans Mono", Consolas, "Courier New", monospace;
+    height: calc(100dvh / var(--pz, 1));
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+#top { display: flex; align-items: center; gap: 10px; padding: 4px 6px; flex-wrap: wrap; flex: none; }
+.host { color: #66dd66; font-weight: bold; font-size: 18px; letter-spacing: 1px; }
+.name { color: var(--red); font-weight: bold; }
+.grow { flex: 1; }
+.tbtn, select {
+    background: #000; color: var(--green); border: 1px solid var(--green);
+    font: inherit; font-size: 13px; font-weight: bold; padding: 1px 8px; cursor: pointer;
+    text-decoration: none;
+}
+.tbtn.dim { color: var(--amber); border-color: var(--amber); }
+#sum { color: var(--amber); padding: 2px 6px 4px; border-bottom: 1px solid #1e4a1e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+#wrap { flex: 1; overflow-y: auto; }
+table { border-collapse: collapse; width: 100%; }
+th.num { text-align: right; }
+th { position: sticky; top: 0; background: #0a140a; color: var(--amber); text-align: left; font-weight: bold; padding: 2px 6px; white-space: nowrap; }
+td { padding: 1px 6px; white-space: nowrap; border-bottom: 1px solid #0d1a0d; }
+td.num { text-align: right; }
+td.text { white-space: normal; word-break: break-word; color: #ccc; width: 40%; }
+tr.other td { color: #8a8a8a; }
+tr.new td { animation: flash 2s ease-out; }
+@keyframes flash { from { background: #1e4a1e; } to { background: transparent; } }
+.bar { display: inline-block; width: 120px; height: 10px; background: #0c1a0c; vertical-align: middle; position: relative; }
+.bar i { position: absolute; left: 0; top: 0; bottom: 0; }
+#table.m5only tr.other { display: none; }
+#empty { color: var(--amber); padding: 10px 6px; }
+</style>
+</head>
+<body>
+<div id="top">
+    <span class="host">{{HOST}}</span><span class="name">signal log</span>
+    <span>received frames, newest first</span>
+    <span class="grow"></span>
+    <select id="day" title="Day"></select>
+    <button id="mode" class="tbtn" type="button">M5 only</button>
+    <a id="chat" class="tbtn" href="#">Chat</a>
+</div>
+<div id="sum">&#8230;</div>
+<div id="wrap">
+    <table id="table" class="m5only">
+        <thead><tr><th>Time</th><th>From</th><th>Type</th><th class="num">RSSI dBm</th><th>-130 &#8230; -50 dBm</th><th class="num">SNR dB</th><th>Text</th></tr></thead>
+        <tbody id="rows"></tbody>
+    </table>
+    <div id="empty" hidden>nothing received on this day</div>
+</div>
+<script>
+'use strict';
+// rows come from the service's day log (/api/rx); today's view asks for new ones every 3 s
+const CHAT_PORT = '{{CHAT_PORT}}';
+document.getElementById('chat').href = `http://${location.hostname}${CHAT_PORT === '80' ? '' : ':' + CHAT_PORT}/`;
+const rowsEl = document.getElementById('rows');
+const tableEl = document.getElementById('table');
+const dayEl = document.getElementById('day');
+const modeEl = document.getElementById('mode');
+let rows = [];               // newest last
+let day = null, today = null, lastTs = 0, busy = false;
+let showAll = localStorage.getItem('lorachat-rxlog-all') === '1';
+
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function colOf(v) { return v >= -70 ? '#ff2828' : v >= -90 ? '#ffc83c' : '#50ff50'; }
+function pctOf(v) { return Math.max(0, Math.min(100, (v + 130) / 80 * 100)); }
+
+function rowHtml(r) {
+    const has = r.rssi !== null && r.rssi !== undefined;
+    const bar = has ? `<span class="bar"><i style="width:${pctOf(r.rssi).toFixed(1)}%;background:${colOf(r.rssi)}"></i></span>` : '';
+    return `<td>${esc(r.time)}</td><td>${esc(r.nick || '')}</td><td>${esc(r.type)}</td>` +
+           `<td class="num">${has ? r.rssi : ''}</td><td>${bar}</td>` +
+           `<td class="num">${r.snr !== null && r.snr !== undefined ? Number(r.snr).toFixed(2) : ''}</td><td class="text">${esc(r.text || '')}</td>`;
+}
+function addRows(list, fresh) {
+    for (const r of list) {
+        rows.push(r);
+        const tr = document.createElement('tr');
+        if (!r.m5) tr.className = 'other';
+        if (fresh) tr.classList.add('new');
+        tr.innerHTML = rowHtml(r);
+        rowsEl.insertBefore(tr, rowsEl.firstChild);       // newest at the top
+    }
+    summary();
+}
+function median(a) { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; }
+function summary() {
+    const shown = rows.filter(r => showAll || r.m5);
+    const rs = shown.map(r => r.rssi).filter(v => v !== null && v !== undefined);
+    const ss = shown.map(r => r.snr).filter(v => v !== null && v !== undefined);
+    document.getElementById('empty').hidden = shown.length > 0;
+    let t = `${day || ''}: ${shown.length} frame${shown.length === 1 ? '' : 's'}`;
+    if (rs.length) t += `   RSSI min ${Math.min(...rs)}  median ${median(rs)}  max ${Math.max(...rs)} dBm`;
+    if (ss.length) t += `   SNR median ${median(ss)} dB`;
+    if (rows.length) t += `   last ${rows[rows.length - 1].time}`;
+    document.getElementById('sum').textContent = t;
+}
+function applyMode() {
+    tableEl.classList.toggle('m5only', !showAll);
+    modeEl.textContent = showAll ? 'All frames' : 'M5 only';
+    modeEl.classList.toggle('dim', showAll);
+    modeEl.title = showAll ? 'Showing also other LoRa traffic and damaged frames (grey). Click for M5 chat only.'
+                           : 'Showing M5 chat, pokes, positions and long-TX frames. Click to show every frame.';
+    summary();
+}
+modeEl.onclick = () => { showAll = !showAll; localStorage.setItem('lorachat-rxlog-all', showAll ? '1' : '0'); applyMode(); };
+
+async function load(d) {
+    day = d; rows = []; lastTs = 0; rowsEl.innerHTML = '';
+    await poll(false);
+}
+async function poll(fresh) {
+    if (busy || !day) return;
+    busy = true;
+    try {
+        const r = await fetch(`/api/rx?day=${day}&after=${lastTs}`, {cache: 'no-store'});
+        if (r.status === 403) { location.reload(); return; }
+        const j = await r.json();
+        if (j.day !== day) return;
+        if (j.rows.length) { lastTs = j.rows[j.rows.length - 1].ts; addRows(j.rows, fresh); }
+        else summary();
+        if (j.today !== today) {                     // midnight: offer the new day, follow it if on today
+            const wasToday = day === today;
+            today = j.today;
+            await days();
+            if (wasToday) { dayEl.value = today; busy = false; await load(today); return; }
+        }
+    } catch (e) {
+        document.getElementById('sum').textContent = 'service not reachable, retrying…';
+    } finally {
+        busy = false;
+    }
+}
+async function days() {
+    const j = await (await fetch('/api/days', {cache: 'no-store'})).json();
+    today = j.today;
+    const keep = dayEl.value;
+    dayEl.innerHTML = j.days.slice().reverse().map(d => `<option value="${d}">${d === j.today ? d + ' (today)' : d}</option>`).join('');
+    dayEl.value = keep && j.days.includes(keep) ? keep : j.today;
+}
+dayEl.onchange = () => load(dayEl.value);
+setInterval(() => { if (day === today) poll(true); }, 3000);
+applyMode();
+days().then(() => load(dayEl.value)).catch(() => { document.getElementById('sum').textContent = 'service not reachable'; });
+</script>
+<script src="/textsize.js"></script>
+</body>
+</html>

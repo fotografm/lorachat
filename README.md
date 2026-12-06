@@ -449,8 +449,9 @@ The installer (Debian 13) installs `python3-serial`, `python3-aiohttp` and
 
 | Port | Page |
 |---|---|
-| 80 | landing page: clock, Chat and Map buttons, live Heltec status |
+| 80 | landing page: clock, Chat, Map and Signal log buttons, live Heltec status |
 | 8082 | browser chat in terminal style, works well on a phone; tap a message to reply |
+| 8083 | signal log: every received frame of a day with RSSI (with a level bar) and SNR, **newest at the top**, adds new ones every 3 s; summary line (count, RSSI min / median / max, median SNR); day picker; *M5 only / All frames* (other LoRa traffic and damaged frames in grey). Also linked from the chat page's title bar (**Signal log**) |
 | 8081 | live map (Leaflet + OpenStreetMap): one coloured track per sender per day (the first in red), day picker, GPX downloads, **Delete track** (asks first; removes that day's position messages from the log and its GPX files, chat messages stay); refreshes every 15 s |
 
 Messages sent from the web page go out under the Heltec's nickname. **There is
@@ -470,7 +471,18 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
   `/cca`, `/help`, `/r N text`, `/clear`, `/time HH:MM`), and the firmware's
   reply lines appear in amber in that browser only. `/exit` and `/quit` are
   refused (they would end a terminal session). A line half-typed at that
-  moment in a `lorachat` terminal on the same Heltec is lost.
+  moment in a `lorachat` terminal on the same Heltec is lost. Two commands
+  belong to lorachatd itself, not the firmware, and work only from the web
+  chat: `/longtx [N]` and `/poke`, `/poke on|off|N` (below); `/help` lists them too.
+- **Status line** above the input reads `-- 869.525 SF12/125k -- My TX pwr
+  -9dBm -- duty 0.3% -- rx 2 tx 3 bad 0`: **My TX pwr** is this Heltec's
+  transmit power.
+- **Up / Down** in the input line go through the lines sent from this browser
+  (messages and commands, the last 50, kept in the browser): Up = earlier,
+  Down = later, Down past the newest gives back the line being typed.
+- **Typing always goes to the input line:** the page's buttons never take the
+  cursor, and a key pressed while the focus is elsewhere (after clicking in
+  the chat) moves it back to the input line without losing the key.
 - **Waiting for a clear channel:** while the firmware waits (`Channel busy:
   ...`), the Send button stays disabled and the text stays in the box until
   the message has really been sent, or the firmware gives up (`Not sent ...`).
@@ -499,6 +511,25 @@ no login:** run it on a LAN or VPN only, never open the ports to the internet.
   and the result ("burst queued" or why it was refused), and the burst as
   "long TX burst sent, N s on air". The sender's clock usually shows about
   -2 s: that is the request's own time on air (about 1.7 s), not clock drift.
+- **Asking another station for a long TX:** `/longtx` (5 s) or `/longtx N`
+  (5-30 s) in the web chat sends the same hidden request a Cardputer sends, so
+  an identical lorachat station at another location answers with its burst.
+  Both stations need the same secret in `/etc/lorachat/longtx.key` (copy the
+  file, root only, mode 600). The chat shows "long TX request sent", then
+  "long TX burst heard from <nick>" with level and SNR, or "no long TX burst
+  heard" 12 s after the burst should have ended; the meter shows the burst
+  live. A new request is refused until the last one has had its burst length
+  + 20 s. A station never answers its own request (it does not hear itself),
+  but every station with the key that hears the request answers it.
+- **Poke:** plain `/poke` sends one `!poke` straight away (the reply also
+  shows the automatic setting and when the last poke went out). `/poke on`
+  sends one every 5 minutes, `/poke N` every N s (30-3600), `/poke off` stops
+  the automatic ones. A poke sent by hand restarts the automatic interval.
+  Automatic pokes are off by default; the setting is kept in
+  `/var/lib/lorachat/settings.json` over restarts. A poke that could not go
+  out (duty limit, channel busy, Heltec away) is tried again after 60 s. The
+  other station's page shows it as its "last poke" under the meter: a steady
+  test transmitter for aligning an antenna (`/poke 30` while aligning).
 - **Pokes hidden / Pokes shown** button: `!poke` frames (see section 7) are
   hidden by default and never numbered; the newest one is shown under the
   meter either way.
@@ -514,6 +545,7 @@ Data (kept until you delete it):
 ```
 /var/lib/lorachat/log/YYYY-MM-DD.jsonl        every frame, one JSON object per line
 /var/lib/lorachat/gpx/YYYY-MM-DD_<nick>.gpx   one GPX track per sender per day
+/var/lib/lorachat/settings.json               poke setting from the web chat
 ```
 
 A virtual serial port, `/run/lorachat/tty`, still gives the Heltec's own
@@ -629,6 +661,7 @@ and icon. Remove it: `install.sh --remove-poweroff`.
 | `/nick NAME` | nickname, shared with the M5 LoRa app (`~/.config/Cap-LoRa-1262/nickname`) |
 | `/power DBM` | TX power -9..22 dBm (default 22, as the M5 app) |
 | `/beacon on` / `/beacon off` | automatic position beacons |
+| `/poke` | send one `!poke` now |
 | `/poke on` / `/poke off` / `/poke N` | `!poke` every 5 min (on, the default) or every N s (30-3600) |
 | `/cca` / `/cca on` / `/cca off` / `/cca N` | channel check before sending: show / on / off / margin N dB (2-30, default 6) |
 | `/longtx` / `/longtx N` | long-TX test: ask ct154 for a 5 s (or N = 5-30 s) burst |
@@ -752,8 +785,11 @@ of the duty limit at 5 min). The ct154 web page hides pokes by default and
 shows the level of the last one under its signal meter, so it doubles as a
 test transmitter for aligning an antenna: `/poke 30` while aligning, `/poke on`
 afterwards. The setting is kept in `~/.config/lorachat-gps/config.json`.
-Pokes are not shown in the app's own chat (only the time of the last one in
-the status line: `bcn 14:12 poke 14:15 ...`), but are written to the log.
+Plain `/poke` sends one straight away (an amber "poke sent" line confirms
+it; a poke sent by hand restarts the automatic interval), the same as on
+ct154. Automatic pokes are not shown in the app's own chat (only the time of
+the last one in the status line: `bcn 14:12 poke 14:15 ...`), but are written
+to the log.
 Stock M5 LoRa apps nearby will show `!poke` as a message.
 
 ### Smart beaconing
@@ -845,11 +881,12 @@ install.sh                                     installs the terminal client
 server/lorachatd.py                            always-on service
 server/lorachatd.service                       systemd unit
 server/install-server.sh                       service installer (Debian 13)
-server/web/                                    landing, chat and map pages
+server/web/                                    landing, chat, map and signal log pages
 cardputer/lorachat_gps.py                      CardputerZero app
 cardputer/install.sh                           app installer
 cardputer/launcher/                            launcher wrapper, entry, icon
 cardputer/batteryguard/                        cz-batteryguard service (clean shutdown at 5 %)
+cardputer/poweroff/                            Power off launcher app
 ```
 
 ## 11. Licence

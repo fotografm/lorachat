@@ -1011,6 +1011,7 @@ class App:
         self.fn_down = False
         self.fn_t = 0.0
         self.longtx_now = False
+        self.poke_now = False           # plain /poke: send one at once
         self.txing = False
 
     def mark(self):
@@ -1143,7 +1144,7 @@ class App:
                 st.meter.result = (ev["rssi"], ev["snr"], who)
                 st.meter.until = max(st.meter.until, now() + 4)
             return
-        if data[:4] == b"LTX\x01":               # someone else's long-TX request: not chat
+        if data[:4] in (b"LTX\x01", b"LTX\x02"):  # someone else's long-TX request: not chat
             return
         nick, body, reply = decode(ev["data"])
         text = clean(body)
@@ -1378,6 +1379,15 @@ class App:
                 self.beacon_now = False
                 st.say("No GPS fix - position not sent")
                 self.mark()
+            elif self.poke_now:
+                self.poke_now = False
+                if await self.transmit(POKE_TEXT):         # failures are reported by transmit()
+                    st.last_poke_clock = time.strftime("%H:%M:%S")
+                    self.log.add({"kind": "tx", "nick": st.nick, "text": POKE_TEXT})
+                    st.add(AMBER, "%s poke sent (%s)" % (time.strftime("%H:%M"), POKE_TEXT))
+                    if st.poke:
+                        st.next_poke = now() + st.poke     # restarts the automatic interval
+                self.mark()
             elif st.poke and now() >= st.next_poke:
                 # poke: not shown in the chat (it would fill it), only in the status line + log
                 if await self.transmit(POKE_TEXT):
@@ -1406,6 +1416,7 @@ class App:
                       "Fn+1 or /meter  signal view on/off (no request sent)",
                       "Fn+Tab or /longtx [N]  ask ct154 for an N s burst (5-30, default 5), live meter",
                       "/cca [on|off|N]  channel check before sending, now %s %d dB" % ("on" if st.cca else "off", st.ccam),
+                      "/poke  send one '!poke' now",
                       "/poke on|off|N  '!poke' every N s (%d-3600, on = %d), now %s"
                       % (POKE_MIN, POKE_DEFAULT, ("%d s" % st.poke) if st.poke else "off"),
                       "Beacons only with a GPS fix: every 60 s moving, 10 min still",
@@ -1476,6 +1487,11 @@ class App:
                    % ("ON" if st.cca else "OFF", st.ccam, "%.1f dBm" % nf if nf is not None else "not known yet",
                       cur, st.busy))
         elif cmd == "/poke":
+            if not arg:                                   # plain /poke: one now
+                self.poke_now = True
+                st.add(AMBER, "Sending one poke now; automatic pokes %s"
+                       % (("every %d s" % st.poke) if st.poke else "off"))
+                return
             if arg == "off":
                 st.poke = 0
             elif arg == "on":
@@ -1486,7 +1502,7 @@ class App:
                 except ValueError:
                     n = None
                 if n is None or not POKE_MIN <= n <= 3600:
-                    st.say("Use /poke on, /poke off or /poke N (%d-3600 s)" % POKE_MIN)
+                    st.say("Use /poke (one now), /poke on, /poke off or /poke N (%d-3600 s)" % POKE_MIN)
                     return
                 st.poke = n
             st.save()
