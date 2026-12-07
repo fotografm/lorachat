@@ -563,7 +563,8 @@ Put the login on the proxy: anyone who gets in can transmit.
   refused (they would end a terminal session). A line half-typed at that
   moment in a `lorachat` terminal on the same Heltec is lost. Two commands
   belong to lorachatd itself, not the firmware, and work only from the web
-  chat: `/longtx [N]` and `/poke`, `/poke on|off|N` (below); `/help` lists them too.
+  chat: `/longtx [N]`, `/poke`, `/poke on|off|N`, `/ping` and `/pong on|off`
+  (below); `/help` lists them too.
 - **Status line** above the input reads `-- 869.525 SF12/125k -- My TX pwr
   -9dBm -- LTX answer on -- auto poke off -- duty 0.3% -- rx 2 tx 3 bad 0`:
   **My TX pwr** is this Heltec's transmit power, **LTX answer** the long-TX
@@ -586,7 +587,7 @@ Put the login on the proxy: anyone who gets in can transmit.
     falls; a blue tick marks the noise floor (20th percentile of the last 5 s);
   - below it a comb with one thin line per reading, newest on the right,
     height = level (-50 dBm = 3 cm); green, amber from about -88 dBm, red
-    from about -70 dBm. The **Comb** button left of *Auto poke* sets how much
+    from about -70 dBm. The **Comb** button left of *Autopoke* sets how much
     time it spans: **fast** 5 s (default), **med** 30 s, **slow** 2 min, or
     **off** = stopped, the picture frozen to study it (click again: slow).
     At med and slow each pixel column shows the strongest reading in it, so
@@ -623,7 +624,7 @@ Put the login on the proxy: anyone who gets in can transmit.
   other stations' (and Cardputers') long-TX requests ("LTX is off", logged); `/longtx answer on` answers again (default);
   `/longtx answer` shows it. Kept in `/var/lib/lorachat/settings.json`, shown
   as `LTX answer on/OFF` in the chat status line and on the landing page.
-  The **LTX answer on / OFF** button left of *Pokes hidden* shows it too
+  The **LTX answer on / OFF** button left of *Pings/pokes* shows it too
   (green = on, amber = off) and switches it with a click.
   Use it so that only one of two stations in range answers.
 - **Poke:** plain `/poke` sends one `!poke` straight away (the reply also
@@ -635,14 +636,28 @@ Put the login on the proxy: anyone who gets in can transmit.
   out (duty limit, channel busy, Heltec away) is tried again after 60 s. The
   other station's page shows it as its "last poke" under the meter: a steady
   test transmitter for aligning an antenna (`/poke 30` while aligning).
-- **Auto poke off / 5min / 10min / 30min**: the automatic `!poke` interval
+- **Ping / pong:** `/ping` sends the chat message `/ping`; every lorachat
+  station that hears it (ct154, the laptop server, the Cardputer app) answers
+  `!pong` after a random 1-4 s, so several answering stations rarely collide.
+  The received `!pong` lines carry each answering station's RSSI and SNR: a
+  quick check of who hears you, and how well, in both directions. A station
+  answers at most once every 10 s, never its own ping, and not when the duty
+  cycle limit is close. `/pong off` stops this station answering, `/pong on`
+  switches it back (default on), plain `/pong` shows it; kept in
+  `/var/lib/lorachat/settings.json`. The answer comes from lorachatd, not the
+  firmware: a Heltec or XIAO without lorachatd (plain terminal only) does not
+  answer, and its firmware takes a typed `/ping` as an unknown command.
+- **Autopoke off / 5min / 10min / 30min**: the automatic `!poke` interval
   of this station; each click steps off -> 5 -> 10 -> 30 min -> off (same as
   `/poke 300`, `/poke 600`, `/poke 1800`, `/poke off`, button left of *LTX answer*; switching on sends the
   first poke at once). An interval set with `/poke N` shows as e.g. `90s`;
   the next click then switches it off.
-- **Pokes hidden / Pokes shown** button: `!poke` frames (see section 7) are
-  hidden by default and never numbered; the newest one is shown under the
-  meter either way.
+- **Pings/pokes shown / hidden** button: `!poke`, `/ping` and `!pong` are
+  test frames: grey, never numbered, shown until this button hides them
+  (kept in the browser). The newest received poke is shown under the meter
+  either way.
+- **Follows the newest line:** the chat stays at the newest line unless you
+  scroll up; scrolling back to the bottom (or sending anything) follows again.
 - **Updates itself:** the page knows its own version, and lorachatd reports
   the version on disk when the page connects. After an update (and a
   lorachatd restart, which makes every open page reconnect) an old page
@@ -655,7 +670,7 @@ Data (kept until you delete it):
 ```
 /var/lib/lorachat/log/YYYY-MM-DD.jsonl        every frame, one JSON object per line
 /var/lib/lorachat/gpx/YYYY-MM-DD_<nick>.gpx   one GPX track per sender per day
-/var/lib/lorachat/settings.json               poke setting from the web chat
+/var/lib/lorachat/settings.json               poke, pong and LTX answer settings
 ```
 
 A virtual serial port, `/run/lorachat/tty`, still gives the Heltec's own
@@ -773,12 +788,15 @@ and icon. Remove it: `install.sh --remove-poweroff`.
 | `/beacon on` / `/beacon off` | automatic position beacons |
 | `/poke` | send one `!poke` now |
 | `/poke on` / `/poke off` / `/poke N` | `!poke` every 5 min (on, the default) or every N s (30-3600) |
+| `/ping` | send `/ping`; stations in range answer `!pong` |
+| `/pong` / `/pong on` / `/pong off` | answer other stations' `/ping` with `!pong`: show / on (default) / off |
+| `/pings on` / `/pings off` | show / hide `!poke`, `/ping`, `!pong` lines in the chat (default on) |
 | `/cca` / `/cca on` / `/cca off` / `/cca N` | channel check before sending: show / on / off / margin N dB (2-30, default 6) |
 | `/longtx` / `/longtx N` | long-TX test: ask ct154 for a 5 s (or N = 5-30 s) burst |
 | `/meter` | signal view on / off |
 | `/help` | keys and commands |
 
-Settings (power, beacon, poke, channel check) are kept in
+Settings (power, beacon, poke, channel check, pong, pings) are kept in
 `~/.config/lorachat-gps/config.json`, the line history in `history.json` next
 to it.
 
@@ -904,15 +922,25 @@ check.
 
 The app sends `!poke` every 5 minutes (first one about 15 s after start), with
 or without a GPS fix: a short keep-alive / test frame (about 1.5 s on air, 0.5 %
-of the duty limit at 5 min). The ct154 web page hides pokes by default and
+of the duty limit at 5 min). The ct154 web page shows pokes in grey and
 shows the level of the last one under its signal meter, so it doubles as a
 test transmitter for aligning an antenna: `/poke 30` while aligning, `/poke on`
 afterwards. The setting is kept in `~/.config/lorachat-gps/config.json`.
-Plain `/poke` sends one straight away (an amber "poke sent" line confirms
+Plain `/poke` sends one straight away (a grey `[nick] !poke` line confirms
 it; a poke sent by hand restarts the automatic interval), the same as on
 ct154. Automatic pokes are not shown in the app's own chat (only the time of
 the last one in the status line: `bcn 14:12 poke 14:15 ...`), but are written
 to the log.
+
+### Ping / pong
+
+`/ping` sends the chat message `/ping`. A `/ping` heard from another station
+is answered with `!pong` after a random 1-4 s (at most once every 10 s), the
+same as ct154 and the laptop server do; `/pong off` stops that, `/pong on`
+switches it back (default on). Received pokes, pings and pongs and the ones
+this app sends are shown in grey; `/pings off` hides them in the chat,
+`/pings on` shows them again (also the earlier ones). Both settings are kept
+in `~/.config/lorachat-gps/config.json`.
 Stock M5 LoRa apps nearby will show `!poke` as a message.
 
 ### Smart beaconing

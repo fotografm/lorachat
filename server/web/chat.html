@@ -135,7 +135,7 @@ body {
 
 <div id="meterbox">
     <canvas id="meter"></canvas>
-    <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="combbtn" class="tbtn" type="button">Comb fast</button><button id="apokebtn" class="tbtn" type="button">Auto poke off</button><button id="ltxbtn" class="tbtn" type="button">LTX answer on</button><button id="pokebtn" class="tbtn" type="button">Pokes hidden</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
+    <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="combbtn" class="tbtn" type="button">Comb fast</button><button id="apokebtn" class="tbtn" type="button">Autopoke off</button><button id="ltxbtn" class="tbtn" type="button">LTX answer on</button><button id="pokebtn" class="tbtn" type="button">Pings/pokes shown</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
 </div>
 
 <div id="log" class="m5only nopokes"></div>
@@ -181,9 +181,16 @@ function esc(s) {
     return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 }
 function atBottom() { return logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40; }
+// Follow the newest line unless the user has scrolled up. Only a scroll by the
+// user changes this; when the chat area shrinks (status line wraps, buttons
+// wrap) the view is pinned to the bottom again.
+let follow = true;
+function toBottom() { logEl.scrollTop = logEl.scrollHeight; }
+logEl.addEventListener('scroll', () => { follow = atBottom(); });
+new ResizeObserver(() => { if (follow) toBottom(); }).observe(logEl);
 
 function add(html, cls, ev) {
-    const stick = atBottom();
+    const stick = follow || atBottom();
     const d = document.createElement('div');
     d.className = cls;
     d.innerHTML = html;
@@ -193,7 +200,7 @@ function add(html, cls, ev) {
     }
     logEl.appendChild(d);
     while (logEl.childElementCount > 2000) logEl.removeChild(logEl.firstChild);
-    if (stick) logEl.scrollTop = logEl.scrollHeight;
+    if (stick) { toBottom(); follow = true; }
 }
 
 function applyMode() {
@@ -212,23 +219,27 @@ modeEl.onclick = () => {
 applyMode();
 
 // ---------------------------------------------------------------- pokes
-// "!poke" = keep-alive / test frame the Cardputer sends every 5 minutes.
-// Hidden by default; never numbered; the newest received one is shown under the meter.
-let showPokes = localStorage.getItem('lorachat-pokes') === '1';
+// "!poke" = keep-alive / test frame the Cardputer sends every 5 minutes;
+// "/ping" = asks other nodes to answer "!pong". All three are test frames:
+// grey, never numbered, shown until the Pings/pokes button hides them.
+// The newest received !poke is shown under the meter.
+const TEST_TEXTS = ['!poke', '/ping', '!pong'];
+let showPokes = localStorage.getItem('lorachat-tests') !== '0';
 let lastPoke = null;
 const pokeBtn = document.getElementById('pokebtn');
 function isPoke(ev) { return ev.nick && ev.nick !== '?' && (ev.text || '').trim() === '!poke'; }
+function isTest(ev) { return ev.nick && ev.nick !== '?' && TEST_TEXTS.includes((ev.text || '').trim().toLowerCase()); }
 function applyPokes() {
     logEl.classList.toggle('nopokes', !showPokes);
-    pokeBtn.textContent = showPokes ? 'Pokes shown' : 'Pokes hidden';
+    pokeBtn.textContent = showPokes ? 'Pings/pokes shown' : 'Pings/pokes hidden';
     pokeBtn.classList.toggle('dim', !showPokes);
-    pokeBtn.title = showPokes ? 'Showing !poke frames in the chat. Click to hide them.'
-                              : 'Hiding !poke frames in the chat. Click to show them.';
+    pokeBtn.title = showPokes ? 'Showing !poke, /ping and !pong in the chat. Click to hide them.'
+                              : 'Hiding !poke, /ping and !pong in the chat. Click to show them.';
     logEl.scrollTop = logEl.scrollHeight;
 }
 pokeBtn.onclick = () => {
     showPokes = !showPokes;
-    localStorage.setItem('lorachat-pokes', showPokes ? '1' : '0');
+    localStorage.setItem('lorachat-tests', showPokes ? '1' : '0');
     applyPokes();
 };
 applyPokes();
@@ -271,9 +282,9 @@ function showEvent(ev) {
         add(html, 'other');
         return;
     }
-    if (isPoke(ev)) {
-        if (ev.kind === 'rx') { lastPoke = ev; drawPokeInfo(); }
-        let html = `     ${esc(ev.time)} ${ev.kind === 'tx' ? '[' + esc(ev.nick) + ']' : '&lt;' + esc(ev.nick) + '&gt;'} !poke`;
+    if (isTest(ev)) {
+        if (ev.kind === 'rx' && isPoke(ev)) { lastPoke = ev; drawPokeInfo(); }
+        let html = `     ${esc(ev.time)} ${ev.kind === 'tx' ? '[' + esc(ev.nick) + ']' : '&lt;' + esc(ev.nick) + '&gt;'} ${esc(ev.text.trim())}`;
         if (ev.kind === 'rx') html += `  ${ev.rssi} dBm  SNR ${ev.snr} dB`;
         add(html, 'poke');
         return;
@@ -333,7 +344,7 @@ function pokeLabel(sec) {
 }
 function drawAutoPoke() {
     const p = state.poke || 0;
-    apokeBtn.textContent = `Auto poke ${pokeLabel(p)}`;
+    apokeBtn.textContent = `Autopoke ${pokeLabel(p)}`;
     apokeBtn.classList.toggle('dim', !p);
     apokeBtn.title = (p ? `This station sends !poke every ${pokeLabel(p)}.` : 'This station sends no automatic !poke.') +
                      ' Click to step off / 5 / 10 / 30 min.';
@@ -386,7 +397,8 @@ function send() {
     const t = textEl.value.trim();
     if (!t || !ws || ws.readyState !== 1) return;
     if (!/^[\x20-\x7e]*$/.test(t)) { setStatus('Only plain ASCII characters can be sent (no umlauts or emoji)', 6000); return; }
-    if (t.startsWith('/')) {                   // firmware command, not a message
+    follow = true; toBottom();                 // after sending, show what comes next
+    if (t.startsWith('/') && t !== '/ping') {   // command, not a message (/ping goes on air)
         ws.send(JSON.stringify({type: 'send', text: t, reply: null}));
         histAdd(t);
         add(`&gt; ${esc(t)}`, 'info');

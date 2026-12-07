@@ -21,6 +21,7 @@ import hmac
 import json
 import logging
 import os
+import random
 import re
 import socket
 import termios
@@ -60,6 +61,14 @@ POKE_TEXT = "!poke"
 POKE_DEFAULT = 300       # s, /poke on
 POKE_MIN = 30            # shortest interval (about 5 % of the 10 % duty limit)
 POKE_RETRY = 60          # s, try again when the poke did not go out
+
+# Ping / pong: a chat message "/ping" heard from another node is answered
+# with "!pong" after a random 1-4 s (several answering nodes then rarely
+# collide). /pong on|off switches the answer, kept in settings.json, default on.
+PING_TEXT = "/ping"
+PONG_TEXT = "!pong"
+PONG_DELAY = (1.0, 4.0) # s, random wait before the answer
+PONG_GAP = 10           # s, at most one answer in this time
 SETTINGS = os.path.join(DATA, "settings.json")
 
 MAX_NICK, MAX_MSG, MAX_REPLY_MSG = 10, 116, 107
@@ -224,6 +233,9 @@ class Service:
         self.poke = 0                           # s between pokes, 0 = off
         self.next_poke = 0.0
         self.last_poke = ""                     # clock time of the last poke that went out
+        self.pong = True                        # answer "/ping" with "!pong" (/pong on|off)
+        self.pong_pending = False
+        self.last_pong = 0.0
         self.load_settings()
         for e in recent_events(2000):
             self.remember(e)
@@ -236,10 +248,12 @@ class Service:
             p = int(st.get("poke", 0))
             self.poke = 0 if p <= 0 else max(POKE_MIN, min(3600, p))
             self.longtx_answer = bool(st.get("longtx_answer", True))
+            self.pong = bool(st.get("pong", True))
         except (OSError, ValueError, TypeError, AttributeError):
             pass
         self.state["longtx_answer"] = self.longtx_answer
         self.state["poke"] = self.poke
+        self.state["pong"] = self.pong
         if self.poke:
             self.next_poke = time.time() + 30           # first poke shortly after start
 
@@ -247,7 +261,8 @@ class Service:
         try:
             os.makedirs(DATA, exist_ok=True)
             with open(SETTINGS + ".tmp", "w") as f:
-                json.dump({"poke": self.poke, "longtx_answer": self.longtx_answer}, f)
+                json.dump({"poke": self.poke, "longtx_answer": self.longtx_answer,
+                           "pong": self.pong}, f)
             os.replace(SETTINGS + ".tmp", SETTINGS)
         except OSError as ex:
             log.warning("could not save %s: %s", SETTINGS, ex)
@@ -526,6 +541,8 @@ class Service:
                 self.last_poke = ev["time"]
                 if self.poke:
                     self.next_poke = now + self.poke
+            if kind == "RX" and nick is not None and ev["text"].strip().lower() == PING_TEXT:
+                self.pong_heard(nick)
             if nick is None:
                 ev["nick"] = "?"
                 ev["raw"] = hx
@@ -643,6 +660,40 @@ class Service:
                 if self.ser and self.state.get("duty_ms", 0) + 1500 < DUTY_LIMIT_MS:
                     self.osc("lc;S=-;" + POKE_TEXT.encode().hex())
 
+    # ---- ping / pong
+    def pong_heard(self, nick):
+        """Another node sent "/ping": answer "!pong" after a short random wait."""
+        if not self.pong or self.pong_pending or time.time() - self.last_pong < PONG_GAP:
+            return
+        self.pong_pending = True
+        asyncio.ensure_future(self._pong(nick))
+
+    async def _pong(self, nick):
+        try:
+            await asyncio.sleep(random.uniform(*PONG_DELAY))
+            if not self.pong or not self.ser:
+                return
+            if self.state.get("duty_ms", 0) + 1500 > DUTY_LIMIT_MS:
+                log.info("/ping from %s not answered: duty cycle limit reached", nick)
+                return
+            log.info("answering /ping from %s with %s", nick, PONG_TEXT)
+            self.last_pong = time.time()
+            self.osc("lc;S=-;" + PONG_TEXT.encode().hex())
+        finally:
+            self.pong_pending = False
+
+    def pong_command(self, args):
+        a = args[0].lower() if args else ""
+        if a in ("on", "off"):
+            self.pong = a == "on"
+            self.save_settings()
+            self.state["pong"] = self.pong
+            self.broadcast({"type": "state", "state": self.state})
+        elif a:
+            return ["Use /pong (show), /pong on or /pong off"]
+        return ["Ping answer %s: a %s heard from another node is answered with %s"
+                % ("ON" if self.pong else "OFF", PING_TEXT, PONG_TEXT)]
+
     def poke_command(self, args):
         a = args[0].lower() if args else ""
         if a in ("off", "0"):
@@ -738,6 +789,15 @@ class Service:
         cmd = words[0].lower()
         if cmd in ("/exit", "/quit"):
             return f"{cmd} only works in the lorachat terminal"
+        if cmd == PING_TEXT and len(words) == 1:   # goes out as a chat message, not a command
+            if not self.ser:
+                return "Heltec not connected"
+            self.osc("lc;S=-;" + PING_TEXT.encode().hex())
+            return None
+        if cmd == "/pong":
+            log.info("command from the web chat: %s", text)
+            self.cmd_reply(ws, text, self.pong_command(words[1:]))
+            return None
         if cmd == "/poke":                       # handled here, not by the firmware
             log.info("command from the web chat: %s", text)
             self.cmd_reply(ws, text, self.poke_command(words[1:]))
@@ -803,7 +863,9 @@ class Service:
                       "/longtx answer on|off  answer other stations' long-TX requests, now %s"
                       % ("on" if self.longtx_answer else "off"),
                       "/poke  send one %s now;  /poke on|off|N  automatic every N s (%d-3600, on = %d), now %s"
-                      % (POKE_TEXT, POKE_MIN, POKE_DEFAULT, ("%d s" % self.poke) if self.poke else "off")]
+                      % (POKE_TEXT, POKE_MIN, POKE_DEFAULT, ("%d s" % self.poke) if self.poke else "off"),
+                      "/ping  send %s (other nodes answer %s);  /pong on|off  answer a %s, now %s"
+                      % (PING_TEXT, PONG_TEXT, PING_TEXT, "on" if self.pong else "off")]
         if ws is not None:
             await self._send(ws, json.dumps({"type": "cmd", "command": text, "lines": lines}, ensure_ascii=False))
 

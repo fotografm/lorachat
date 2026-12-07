@@ -75,6 +75,13 @@ SLOW_S        = 600     # beacon interval while standing still
 POKE_TEXT     = "!poke" # keep-alive / test frame (ct154 page hides it, shows its level)
 POKE_DEFAULT  = 300     # s between pokes; /poke N, /poke off
 POKE_MIN      = 30      # shortest interval (about 5 % of the 10 % duty limit)
+# Ping / pong: "/ping" heard from another node is answered with "!pong" after a
+# random 1-4 s (as ct154 and the laptop server). /pong on|off, default on.
+PING_TEXT     = "/ping"
+PONG_TEXT     = "!pong"
+PONG_DELAY    = (1.0, 4.0)   # s, random wait before the answer
+PONG_GAP      = 10      # s, at most one answer in this time
+TEST_TEXTS    = (POKE_TEXT, PING_TEXT, PONG_TEXT)   # grey; hidden with /pings off
 # Long-TX antenna test: Fn+Tab (or /longtx) asks ct154 for a 5 s SF12 burst and
 # shows a live signal meter meanwhile. Request = hidden frame "LTX" 0x01 + time
 # + HMAC-SHA256 code (shared secret in LONGTX_KEY, same key as on ct154).
@@ -132,6 +139,7 @@ GREEN  = (80, 255, 80)
 HOSTG  = (102, 221, 102)
 AMBER  = (255, 200, 60)
 RED    = (255, 40, 40)
+TESTC  = (190, 190, 190)   # !poke, /ping, !pong lines (the web chat shows them grey too)
 CH_W   = int(F_MONO.getlength("M"))
 LINE   = 13
 COLS   = (W - 8) // CH_W
@@ -614,6 +622,8 @@ class State:
         self.power = DEFAULT_POWER
         self.beacon = True
         self.poke = POKE_DEFAULT    # seconds between pokes, 0 = off
+        self.pong = True            # answer "/ping" with "!pong"
+        self.show_tests = True      # show !poke, /ping, !pong in the chat (/pings on|off)
         self.cca = True             # channel check before sending
         self.ccam = CCA_MARGIN_DB   # energy margin above the noise floor, dB
         self.load()
@@ -633,6 +643,8 @@ class State:
         self.last_beacon_clock = ""
         self.next_poke = now() + 15     # first poke shortly after start
         self.last_poke_clock = ""
+        self.pong_at = 0.0              # when to send "!pong" (0 = nothing waiting)
+        self.last_pong = 0.0
         self.last_track = None      # (lat, lon, monotonic)
         self.rx = self.tx = self.bad = 0
         self.last_rssi = None
@@ -661,6 +673,8 @@ class State:
             self.ccam = max(2, min(30, int(c.get("ccam", self.ccam))))
             p = int(c.get("poke", self.poke))
             self.poke = 0 if p <= 0 else max(POKE_MIN, min(3600, p))
+            self.pong = bool(c.get("pong", self.pong))
+            self.show_tests = bool(c.get("pings", self.show_tests))
         except Exception:
             pass
 
@@ -668,7 +682,8 @@ class State:
         try:
             os.makedirs(os.path.dirname(CFG), exist_ok=True)
             json.dump({"power": self.power, "beacon": self.beacon, "poke": self.poke,
-                       "cca": self.cca, "ccam": self.ccam}, open(CFG, "w"))
+                       "cca": self.cca, "ccam": self.ccam, "pong": self.pong,
+                       "pings": self.show_tests}, open(CFG, "w"))
         except Exception:
             pass
 
@@ -921,8 +936,9 @@ def render(st, gps, host):
     # messages
     top, bottom = 44, H - 12 - LINE - 2
     rows = (bottom - top) // LINE
-    st.scroll = max(0, min(st.scroll, max(0, len(st.lines) - rows)))
-    view = st.lines[max(0, len(st.lines) - rows - st.scroll): len(st.lines) - st.scroll]
+    lines = st.lines if st.show_tests else [ln for ln in st.lines if ln[0] != TESTC]
+    st.scroll = max(0, min(st.scroll, max(0, len(lines) - rows)))
+    view = lines[max(0, len(lines) - rows - st.scroll): len(lines) - st.scroll]
     for i, (col, txt) in enumerate(view):
         d.text((3, top + i * LINE), txt[:COLS], font=F_MONO_B if col in (WHITE, GREEN) else F_MONO, fill=col)
     # compose line
@@ -1176,10 +1192,13 @@ class App:
             self.log.add({"kind": "pos_rx", "nick": nick, "pos": pos, "rssi": ev["rssi"], "snr": ev["snr"]})
             self.log.write_gpx()
             return
+        if (text.strip().lower() == PING_TEXT and st.pong and not st.pong_at
+                and now() - st.last_pong >= PONG_GAP):
+            st.pong_at = now() + random.uniform(*PONG_DELAY)
         line = "%s <%s> %s%s" % (clock, nick, text, sig)
         if reply:
             line += " (reply)"
-        st.add(WHITE, line)
+        st.add(TESTC if text.strip().lower() in TEST_TEXTS else WHITE, line)
         self.log.add({"kind": "rx", "nick": nick, "text": text, "reply": reply, "rssi": ev["rssi"], "snr": ev["snr"]})
 
     # ---- channel check
@@ -1373,10 +1392,17 @@ class App:
             elif self.queue:
                 text = self.queue.pop(0)
                 if await self.transmit(text):
-                    st.add(GREEN, "%s [%s] %s" % (time.strftime("%H:%M"), st.nick, text))
+                    st.add(TESTC if text == PING_TEXT else GREEN, "%s [%s] %s" % (time.strftime("%H:%M"), st.nick, text))
                     self.log.add({"kind": "tx", "nick": st.nick, "text": text})
                 else:
                     st.compose = text if not st.compose else st.compose
+                self.mark()
+            elif st.pong_at and now() >= st.pong_at:
+                st.pong_at = 0.0
+                if st.pong and await self.transmit(PONG_TEXT):   # failures are reported by transmit()
+                    st.last_pong = now()
+                    st.add(TESTC, "%s [%s] %s" % (time.strftime("%H:%M"), st.nick, PONG_TEXT))
+                    self.log.add({"kind": "tx", "nick": st.nick, "text": PONG_TEXT})
                 self.mark()
             elif self.beacon_due():
                 g = self.gps
@@ -1404,7 +1430,7 @@ class App:
                 if await self.transmit(POKE_TEXT):         # failures are reported by transmit()
                     st.last_poke_clock = time.strftime("%H:%M:%S")
                     self.log.add({"kind": "tx", "nick": st.nick, "text": POKE_TEXT})
-                    st.add(AMBER, "%s poke sent (%s)" % (time.strftime("%H:%M"), POKE_TEXT))
+                    st.add(TESTC, "%s [%s] %s" % (time.strftime("%H:%M"), st.nick, POKE_TEXT))
                     if st.poke:
                         st.next_poke = now() + st.poke     # restarts the automatic interval
                 self.mark()
@@ -1439,6 +1465,9 @@ class App:
                       "/poke  send one '!poke' now",
                       "/poke on|off|N  '!poke' every N s (%d-3600, on = %d), now %s"
                       % (POKE_MIN, POKE_DEFAULT, ("%d s" % st.poke) if st.poke else "off"),
+                      "/ping  send '/ping';  /pong on|off  answer a '/ping' with '!pong', now %s"
+                      % ("on" if st.pong else "off"),
+                      "/pings on|off  show !poke, /ping, !pong in the chat, now %s" % ("on" if st.show_tests else "off"),
                       "Beacons only with a GPS fix: every 60 s moving, 10 min still",
                       "Logs: ~/lorachat/YYYY-MM-DD.gpx + .jsonl"):
                 st.add(AMBER, t)
@@ -1506,6 +1535,27 @@ class App:
             st.add(AMBER, "Channel check %s, margin %d dB, floor %s, now %s dBm, busy %d"
                    % ("ON" if st.cca else "OFF", st.ccam, "%.1f dBm" % nf if nf is not None else "not known yet",
                       cur, st.busy))
+        elif cmd == PING_TEXT and not arg:          # goes out as a chat message
+            self.queue.append(PING_TEXT)
+            st.scroll = 0
+        elif cmd == "/pings":
+            if arg not in ("on", "off"):
+                st.say("Use /pings on or /pings off")
+                return
+            st.show_tests = arg == "on"
+            st.save()
+            st.add(AMBER, "Pings/pokes %s in the chat" % ("shown" if st.show_tests else "hidden"))
+        elif cmd == "/pong":
+            if arg in ("on", "off"):
+                st.pong = arg == "on"
+                st.save()
+                if not st.pong:
+                    st.pong_at = 0.0
+            elif arg:
+                st.say("Use /pong, /pong on or /pong off")
+                return
+            st.add(AMBER, "Ping answer %s: '%s' from another node gets '%s'"
+                   % ("ON" if st.pong else "OFF", PING_TEXT, PONG_TEXT))
         elif cmd == "/poke":
             if not arg:                                   # plain /poke: one now
                 self.poke_now = True
