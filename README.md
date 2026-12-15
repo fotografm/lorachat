@@ -650,8 +650,9 @@ Put the login on the proxy: anyone who gets in can transmit.
   station that hears it (ct154, the laptop server, the Cardputer app) answers
   `!pong` after a random 1-4 s, so several answering stations rarely collide.
   ct154 and the laptop server answer `!pong <rssi> <snr> <pinger>`, e.g.
-  `!pong -101 -9 balcony`: how strongly and how clearly they heard the ping
-  (whole dB) and whose ping it was (idea and code: adingbatponder). The
+  `!pong -101 2.25 balcony`: how strongly and how clearly they heard the
+  ping (RSSI in whole dB, SNR as measured, in 0.25 dB steps) and whose ping
+  it was (idea and code: adingbatponder). The
   Cardputer app answers a plain `!pong`. On the receiving page the RSSI / SNR
   measured for the pong itself follow in amber: one line shows the path in
   both directions. A station

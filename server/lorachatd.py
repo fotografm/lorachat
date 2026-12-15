@@ -79,9 +79,11 @@ PONG_AIRTIME_MS = 2500
 def pong_text(nick, rssi, snr):
     """Build the short reply we send when another radio "pings" us.
 
-    Example:  !pong -101 -9 balcony
+    Example:  !pong -101 2.25 balcony
     - the two numbers are how strongly (rssi) and how clearly (snr) we heard
-      the ping - rssi first, then snr (whole dB).
+      the ping - rssi first (whole dB, as the radio gives it), then snr
+      exactly as measured (the radio gives it in 0.25 dB steps: 2.25, -9.5,
+      -19.75; trailing zeros dropped, so -9.0 is sent as -9).
     - the name at the end is the radio that sent the ping.
     We do not repeat our own name - it already travels with the message.
 
@@ -89,8 +91,11 @@ def pong_text(nick, rssi, snr):
     """
     if rssi is None or snr is None:
         return PONG_TEXT
-    # int(round(...)), not %.0f: %.0f prints "-0" for e.g. snr -0.4.
-    return "%s %d %d %s" % (PONG_TEXT, int(round(rssi)), int(round(snr)), nick)
+    # int(round(...)), not %.0f: %.0f prints "-0" for e.g. -0.4.
+    snr_txt = ("%.2f" % snr).rstrip("0").rstrip(".")
+    if snr_txt in ("-0", ""):
+        snr_txt = "0"
+    return "%s %d %s %s" % (PONG_TEXT, int(round(rssi)), snr_txt, nick)
 
 SETTINGS = os.path.join(DATA, "settings.json")
 
