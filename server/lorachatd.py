@@ -69,6 +69,29 @@ PING_TEXT = "/ping"
 PONG_TEXT = "!pong"
 PONG_DELAY = (1.0, 4.0) # s, random wait before the answer
 PONG_GAP = 10           # s, at most one answer in this time
+
+# Sending a reply keeps the radio busy for a couple of seconds. There is a cap
+# on how much any radio may transmit each hour, so before answering a ping we
+# check there is still room. 2500 is about 2.5 seconds - a safe over-estimate of
+# how long one reply takes. (The radio also enforces the hourly cap itself.)
+PONG_AIRTIME_MS = 2500
+
+def pong_text(nick, rssi, snr):
+    """Build the short reply we send when another radio "pings" us.
+
+    Example:  !pong -101 -9 balcony
+    - the two numbers are how strongly (rssi) and how clearly (snr) we heard
+      the ping - rssi first, then snr (whole dB).
+    - the name at the end is the radio that sent the ping.
+    We do not repeat our own name - it already travels with the message.
+
+    If we do not have the two numbers we just send a plain "!pong".
+    """
+    if rssi is None or snr is None:
+        return PONG_TEXT
+    # int(round(...)), not %.0f: %.0f prints "-0" for e.g. snr -0.4.
+    return "%s %d %d %s" % (PONG_TEXT, int(round(rssi)), int(round(snr)), nick)
+
 SETTINGS = os.path.join(DATA, "settings.json")
 
 MAX_NICK, MAX_MSG, MAX_REPLY_MSG = 10, 116, 107
@@ -542,7 +565,8 @@ class Service:
                 if self.poke:
                     self.next_poke = now + self.poke
             if kind == "RX" and nick is not None and ev["text"].strip().lower() == PING_TEXT:
-                self.pong_heard(nick)
+                # tell the reply how well we heard this ping, so it can say so
+                self.pong_heard(nick, ev.get("rssi"), ev.get("snr"))
             if nick is None:
                 ev["nick"] = "?"
                 ev["raw"] = hx
@@ -661,24 +685,27 @@ class Service:
                     self.osc("lc;S=-;" + POKE_TEXT.encode().hex())
 
     # ---- ping / pong
-    def pong_heard(self, nick):
-        """Another node sent "/ping": answer "!pong" after a short random wait."""
+    def pong_heard(self, nick, rssi=None, snr=None):
+        """Someone sent us a "ping". After a brief random pause (so several
+        radios don't all answer at once) we reply, telling them how well we
+        heard their ping."""
         if not self.pong or self.pong_pending or time.time() - self.last_pong < PONG_GAP:
             return
         self.pong_pending = True
-        asyncio.ensure_future(self._pong(nick))
+        asyncio.ensure_future(self._pong(nick, rssi, snr))
 
-    async def _pong(self, nick):
+    async def _pong(self, nick, rssi=None, snr=None):
         try:
             await asyncio.sleep(random.uniform(*PONG_DELAY))
             if not self.pong or not self.ser:
                 return
-            if self.state.get("duty_ms", 0) + 1500 > DUTY_LIMIT_MS:
+            if self.state.get("duty_ms", 0) + PONG_AIRTIME_MS > DUTY_LIMIT_MS:
                 log.info("/ping from %s not answered: duty cycle limit reached", nick)
                 return
-            log.info("answering /ping from %s with %s", nick, PONG_TEXT)
+            text = pong_text(nick, rssi, snr)
+            log.info("answering /ping from %s with %r", nick, text)
             self.last_pong = time.time()
-            self.osc("lc;S=-;" + PONG_TEXT.encode().hex())
+            self.osc("lc;S=-;" + text.encode().hex())
         finally:
             self.pong_pending = False
 
