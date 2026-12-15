@@ -519,7 +519,7 @@ The installer (Debian 13) installs `python3-serial`, `python3-aiohttp` and
 | Port | Page |
 |---|---|
 | 80 | landing page: clock, Chat, Map and Signal log buttons, live Heltec status |
-| 8082 | browser chat in terminal style, works well on a phone; tap a message to reply |
+| 8082 | browser chat in terminal style, works well on a phone |
 | 8083 | signal log: every received frame of a day with RSSI (with a level bar) and SNR, **newest at the top**, adds new ones every 3 s; summary line (count, RSSI min / median / max, median SNR); day picker; *M5 only / All frames* (other LoRa traffic and damaged frames in grey); long-TX rows read `LTX request` / `LTX burst`; fits a phone screen. Also linked from the chat page's title bar (**Signal log**) |
 | 8081 | live map (Leaflet + OpenStreetMap): one coloured track per sender per day (the first in red), day picker, GPX downloads, **Delete track** (asks first; removes that day's position messages from the log and its GPX files, chat messages stay); refreshes every 15 s |
 
@@ -565,10 +565,20 @@ Put the login on the proxy: anyone who gets in can transmit.
   belong to lorachatd itself, not the firmware, and work only from the web
   chat: `/longtx [N]`, `/poke`, `/poke on|off|N`, `/ping` and `/pong on|off`
   (below); `/help` lists them too.
-- **Status line** above the input reads `-- 869.525 SF12/125k -- My TX pwr
+- **Settings line** (amber) directly under the button row, above the
+  messages, reads `-- 869.525 SF12/125k -- My TX pwr
   -9dBm -- LTX answer on -- auto poke off -- duty 0.3% -- rx 2 tx 3 bad 0`:
   **My TX pwr** is this Heltec's transmit power, **LTX answer** the long-TX
-  answering switch, **auto poke** the automatic `!poke` interval.
+  answering switch, **auto poke** the automatic `!poke` interval. It stays
+  visible with the meter off.
+- **Colours:** what this station transmits is **red**, what it receives is
+  **green**; test frames (`!poke`, `/ping`, `!pong`) use dimmer shades of the
+  same two. **Amber** is added by this station, not received over the air:
+  the RSSI / SNR it measured, "sent, x s on air", command replies, long-TX
+  notes and the settings line.
+- **No replies to a message:** messages cannot be tapped, and a reply
+  reference in a received frame is not shown. Every message may be 116
+  characters.
 - **Up / Down** in the input line go through the lines sent from this browser
   (messages and commands, the last 50, kept in the browser): Up = earlier,
   Down = later, Down past the newest gives back the line being typed.
@@ -639,8 +649,12 @@ Put the login on the proxy: anyone who gets in can transmit.
 - **Ping / pong:** `/ping` sends the chat message `/ping`; every lorachat
   station that hears it (ct154, the laptop server, the Cardputer app) answers
   `!pong` after a random 1-4 s, so several answering stations rarely collide.
-  The received `!pong` lines carry each answering station's RSSI and SNR: a
-  quick check of who hears you, and how well, in both directions. A station
+  ct154 and the laptop server answer `!pong <rssi> <snr> <pinger>`, e.g.
+  `!pong -101 -9 balcony`: how strongly and how clearly they heard the ping
+  (whole dB) and whose ping it was (idea and code: adingbatponder). The
+  Cardputer app answers a plain `!pong`. On the receiving page the RSSI / SNR
+  measured for the pong itself follow in amber: one line shows the path in
+  both directions. A station
   answers at most once every 10 s, never its own ping, and not when the duty
   cycle limit is close. `/pong off` stops this station answering, `/pong on`
   switches it back (default on), plain `/pong` shows it; kept in
@@ -653,7 +667,8 @@ Put the login on the proxy: anyone who gets in can transmit.
   first poke at once). An interval set with `/poke N` shows as e.g. `90s`;
   the next click then switches it off.
 - **Pings/pokes shown / hidden** button: `!poke`, `/ping` and `!pong` are
-  test frames: grey, never numbered, shown until this button hides them
+  test frames: dim red (sent) / dim green (received), never numbered, shown
+  until this button hides them (any line starting `!pong ` counts too)
   (kept in the browser). The newest received poke is shown under the meter
   either way.
 - **Follows the newest line:** the chat stays at the newest line unless you

@@ -76,11 +76,14 @@ body {
     word-break: break-word;
     -webkit-overflow-scrolling: touch;
 }
-.msg { cursor: pointer; padding: 1px 0; }
-.msg:hover { background: #0c1a0c; }
-.msg.sel { background: #12301a; }
-.rx  { color: var(--white); font-weight: bold; }
-.tx  { color: var(--green); font-weight: bold; }
+.msg { padding: 1px 0; }
+/* Direction colours: what this station transmits is red, what it receives is
+   green. Test frames (!poke, /ping, !pong) use dimmer shades of the same two. */
+.rx  { color: var(--green); font-weight: bold; }
+.tx  { color: var(--red); font-weight: bold; }
+.poke.rx { color: #40a040; font-weight: normal; }
+.poke.tx { color: #b04040; font-weight: normal; }
+.meas { color: var(--amber); }   /* measured here (rssi/snr), not received */
 .sub { color: var(--amber); font-weight: normal; padding-left: 5ch; }
 .info { color: var(--amber); }
 .day { color: var(--amber); text-align: center; margin: 6px 0; }
@@ -92,6 +95,7 @@ body {
     overflow: hidden;
     padding: 0 6px;
     flex: none;
+    margin-bottom: 1.2em;   /* one blank line between the settings and the messages */
 }
 #inputrow {
     display: flex;
@@ -124,7 +128,6 @@ body {
 }
 #send:disabled { color: #2a6a2a; border-color: #2a6a2a; cursor: default; }
 #status .left { flex: 1; overflow: hidden; text-overflow: ellipsis; }
-#status .x { cursor: pointer; padding: 0 4px; }
 </style>
 </head>
 <body>
@@ -136,17 +139,17 @@ body {
 <div id="meterbox">
     <canvas id="meter"></canvas>
     <div id="mrow"><span id="mnow">-- dBm</span><span class="grow" id="mpoke">no poke received yet</span><button id="combbtn" class="tbtn" type="button">Comb fast</button><button id="apokebtn" class="tbtn" type="button">Autopoke off</button><button id="ltxbtn" class="tbtn" type="button">LTX answer on</button><button id="pokebtn" class="tbtn" type="button">Pings/pokes shown</button><button id="meterbtn" class="tbtn" type="button">Meter on</button></div>
+    <div id="divider">--</div>   <!-- settings line: frequency, power, duty ... -->
 </div>
 
 <div id="log" class="m5only nopokes"></div>
 
-<div id="divider">--</div>
 <div id="inputrow">
     <span id="prompt">&gt;</span>
     <input id="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="116" placeholder="type a message">
     <button id="send" type="button">Send</button>
 </div>
-<div id="status" class="bar"><span class="left" id="stleft">connecting&#8230;</span><span class="x" id="stx" hidden>&#x2715;</span><span id="stcount">0/116</span></div>
+<div id="status" class="bar"><span class="left" id="stleft">connecting&#8230;</span><span id="stcount">0/116</span></div>
 
 <script>
 'use strict';
@@ -155,7 +158,6 @@ const logEl = document.getElementById('log');
 const textEl = document.getElementById('text');
 const sendEl = document.getElementById('send');
 const stLeft = document.getElementById('stleft');
-const stX = document.getElementById('stx');
 const stCount = document.getElementById('stcount');
 // Opened over https through a reverse proxy: one host,
 // the pages under paths (/chat/ /map/ /log/). On the LAN (http): ports.
@@ -167,8 +169,6 @@ document.getElementById('rxlink').href = VIA_TUNNEL ? '/log/' : `http://${locati
 let ws = null;
 let state = {};
 let num = 0;                 // message numbers on this page
-let byId = {};               // reply id -> {num, nick, text}
-let replyTo = null;          // {id, num, nick, text}
 let lastDay = null;
 let statusText = '';
 let statusTimer = null;
@@ -194,10 +194,6 @@ function add(html, cls, ev) {
     const d = document.createElement('div');
     d.className = cls;
     d.innerHTML = html;
-    if (ev && ev.id) {
-        d.onclick = () => setReply(ev.id);
-        d.dataset.id = ev.id;
-    }
     logEl.appendChild(d);
     while (logEl.childElementCount > 2000) logEl.removeChild(logEl.firstChild);
     if (stick) { toBottom(); follow = true; }
@@ -221,14 +217,20 @@ applyMode();
 // ---------------------------------------------------------------- pokes
 // "!poke" = keep-alive / test frame the Cardputer sends every 5 minutes;
 // "/ping" = asks other nodes to answer "!pong". All three are test frames:
-// grey, never numbered, shown until the Pings/pokes button hides them.
+// dim red (sent) / dim green (received), never numbered, shown until the
+// Pings/pokes button hides them. A pong may carry how the ping was heard,
+// "!pong <rssi> <snr> <pinger>", so any line starting "!pong " counts too.
 // The newest received !poke is shown under the meter.
 const TEST_TEXTS = ['!poke', '/ping', '!pong'];
 let showPokes = localStorage.getItem('lorachat-tests') !== '0';
 let lastPoke = null;
 const pokeBtn = document.getElementById('pokebtn');
 function isPoke(ev) { return ev.nick && ev.nick !== '?' && (ev.text || '').trim() === '!poke'; }
-function isTest(ev) { return ev.nick && ev.nick !== '?' && TEST_TEXTS.includes((ev.text || '').trim().toLowerCase()); }
+function isTest(ev) {
+    if (!ev.nick || ev.nick === '?') return false;
+    const t = (ev.text || '').trim().toLowerCase();
+    return TEST_TEXTS.includes(t) || t.startsWith('!pong ');
+}
 function applyPokes() {
     logEl.classList.toggle('nopokes', !showPokes);
     pokeBtn.textContent = showPokes ? 'Pings/pokes shown' : 'Pings/pokes hidden';
@@ -285,25 +287,20 @@ function showEvent(ev) {
     if (isTest(ev)) {
         if (ev.kind === 'rx' && isPoke(ev)) { lastPoke = ev; drawPokeInfo(); }
         let html = `     ${esc(ev.time)} ${ev.kind === 'tx' ? '[' + esc(ev.nick) + ']' : '&lt;' + esc(ev.nick) + '&gt;'} ${esc(ev.text.trim())}`;
-        if (ev.kind === 'rx') html += `  ${ev.rssi} dBm  SNR ${ev.snr} dB`;
-        add(html, 'poke');
+        // rssi/snr are this station's own measurement, not part of the frame: amber
+        if (ev.kind === 'rx') html += `  <span class="meas">${ev.rssi} dBm  SNR ${ev.snr} dB</span>`;
+        add(html, 'poke ' + ev.kind);
         return;
     }
     num += 1;
     const n = num;
-    if (ev.id) byId[ev.id] = {num: n, nick: ev.nick, text: ev.text};
     const nb = ('#' + n).padEnd(5);
     const who = ev.kind === 'tx' ? `[${esc(ev.nick)}]` : `&lt;${esc(ev.nick)}&gt;`;
     let html = `${nb}${esc(ev.time)} ${who} ${esc(ev.text)}`;
     if (ev.pos) html += ` <span class="pos"><a href="${MAP}#${ev.pos.lat},${ev.pos.lon}" target="_blank" onclick="event.stopPropagation()">[map]</a></span>`;
-    if (ev.reply) {
-        const r = byId[ev.reply] || ev.reply_to;
-        const rt = r ? (r.num ? `#${r.num} ` : '') + `${r.nick}: ${r.text}` : `?${ev.reply}`;
-        html += `<div class="sub">re ${esc(rt)}</div>`;
-    }
     if (ev.kind === 'rx') html += `<div class="sub">${ev.rssi} dBm  SNR ${ev.snr} dB</div>`;
     else if (ev.air_ms) html += `<div class="sub">sent, ${(ev.air_ms / 1000).toFixed(1)} s on air</div>`;
-    add(html, 'msg ' + ev.kind, ev);
+    add(html, 'msg ' + ev.kind);
 }
 
 function drawDivider() {
@@ -357,16 +354,14 @@ apokeBtn.onclick = () => {
     ws.send(JSON.stringify({type: 'send', text: next ? `/poke ${next}` : '/poke off', reply: null}));
 };
 
-function limit() { return replyTo ? 107 : 116; }
+const MAX_LEN = 116;         // longest message the M5 frame takes
 
 function drawStatus() {
     let left = statusText;
-    if (!left && replyTo) left = `Reply to #${replyTo.num} ${replyTo.nick}: ${replyTo.text}`;
-    if (!left) left = 'Enter=send   tap a message to reply   /help = commands';
+    if (!left) left = 'Enter=send   /help = commands';
     stLeft.textContent = left;
-    stX.hidden = !replyTo;
-    stCount.textContent = `${textEl.value.length}/${limit()}`;
-    textEl.maxLength = limit();
+    stCount.textContent = `${textEl.value.length}/${MAX_LEN}`;
+    textEl.maxLength = MAX_LEN;
 }
 
 function setStatus(t, ms) {
@@ -375,23 +370,6 @@ function setStatus(t, ms) {
     if (ms) statusTimer = setTimeout(() => { statusText = ''; drawStatus(); }, ms);
     drawStatus();
 }
-
-function setReply(id) {
-    const r = byId[id];
-    if (!r) return;
-    replyTo = {id, ...r};
-    document.querySelectorAll('.msg.sel').forEach(e => e.classList.remove('sel'));
-    document.querySelectorAll(`.msg[data-id="${id}"]`).forEach(e => e.classList.add('sel'));
-    statusText = '';
-    drawStatus();
-    textEl.focus();
-}
-function clearReply() {
-    replyTo = null;
-    document.querySelectorAll('.msg.sel').forEach(e => e.classList.remove('sel'));
-    drawStatus();
-}
-stX.onclick = clearReply;
 
 function send() {
     const t = textEl.value.trim();
@@ -406,7 +384,7 @@ function send() {
         setStatus('Command sent…', 4000);
         return;
     }
-    ws.send(JSON.stringify({type: 'send', text: t, reply: replyTo ? replyTo.id : null}));
+    ws.send(JSON.stringify({type: 'send', text: t, reply: null}));
     histAdd(t);
     sendEl.disabled = true;
     setStatus('Sending…');
@@ -447,7 +425,6 @@ textEl.addEventListener('keydown', e => {
     if (e.key === 'ArrowUp') { e.preventDefault(); histMove(-1); return; }
     if (e.key === 'ArrowDown') { e.preventDefault(); histMove(1); return; }
     if (e.key === 'Enter') { e.preventDefault(); send(); }
-    if (e.key === 'Escape') clearReply();
 });
 textEl.addEventListener('input', drawStatus);
 
@@ -637,7 +614,7 @@ function connect() {
                 }
                 setStatus('This page is out of date: close the tab and open it again', 0);
             }
-            logEl.innerHTML = ''; num = 0; byId = {}; lastDay = null; lastPoke = null;
+            logEl.innerHTML = ''; num = 0; lastDay = null; lastPoke = null;
             state = m.state;
             m.history.forEach(showEvent);
             logEl.scrollTop = logEl.scrollHeight;
@@ -651,7 +628,7 @@ function connect() {
         } else if (m.type === 'event') {
             showEvent(m.event);
             if (m.event.kind === 'tx' && pendingText && m.event.text === pendingText) {
-                textEl.value = ''; pendingText = null; sendEl.disabled = false; clearReply();
+                textEl.value = ''; pendingText = null; sendEl.disabled = false; drawStatus();
             }
         } else if (m.type === 'state') {
             state = m.state; drawDivider();
@@ -675,6 +652,5 @@ function connect() {
 drawStatus();
 connect();
 </script>
-<script src="/textsize.js"></script>
 </body>
 </html>
