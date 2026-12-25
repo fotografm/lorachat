@@ -58,10 +58,11 @@ from PIL import Image, ImageDraw, ImageFont
 # ── radio (must match M5's LoRa app, EU_868) ─────────────────────────────────
 FREQ_MHZ  = 869.525
 BW_KHZ    = 125.0
-SF        = 12
+SF        = 12          # default; /sf 7-12 changes it (kept in config.json)
 CR        = 5           # 4/5
 SYNC_WORD = 0x34        # RadioLib value -> registers 0x34 0x44
 PREAMBLE  = 20
+CAD_PEAK  = {7: 22, 8: 22, 9: 24, 10: 25, 11: 26, 12: 30}   # channel check, per SF
 DUTY      = 0.10        # 869.4-869.65 MHz: 10 % per hour
 DEFAULT_POWER = 22
 
@@ -271,7 +272,7 @@ class SX1262:
         time.sleep(0.010)
         self._busy_wait()
 
-    def begin(self, power):
+    def begin(self, power, sf=SF):
         self.reset()
         self.cmd(0x80, [0x00])                          # SetStandby RC
         self.cmd(0x97, [0x02, 0x00, 0x01, 0x40])        # DIO3 TCXO 1.8 V, 5 ms
@@ -291,8 +292,7 @@ class SX1262:
         self.write_reg(0x08D8, [v | 0x1E])
         self.write_reg(0x08E7, [0x38])                  # OCP 140 mA (full 22 dBm)
         self.set_power(power)
-        ldro = 1 if (2 ** SF) / (BW_KHZ * 1000) > 0.016 else 0
-        self.cmd(0x8B, [SF, self.BW_CODE[BW_KHZ], CR - 4, ldro])   # ModulationParams
+        self.set_sf(sf)
         self.set_packet(255)
         sw = ((SYNC_WORD & 0xF0) | 0x04, ((SYNC_WORD & 0x0F) << 4) | 0x04)
         self.write_reg(0x0740, sw)                      # LoRa sync word
@@ -313,6 +313,12 @@ class SX1262:
         a reset SX1262 is back in FSK mode with the default sync word."""
         sw = ((SYNC_WORD & 0xF0) | 0x04, ((SYNC_WORD & 0x0F) << 4) | 0x04)
         return self.read(0x11, (), 1)[0] == 0x01 and tuple(self.read_reg(0x0740, 2)) == sw
+
+    def set_sf(self, sf):
+        """ModulationParams; the radio must be in standby."""
+        self.sf = sf
+        ldro = 1 if (2 ** sf) / (BW_KHZ * 1000) > 0.016 else 0
+        self.cmd(0x8B, [sf, self.BW_CODE[BW_KHZ], CR - 4, ldro])
 
     def set_power(self, dbm):
         self.cmd(0x8E, [dbm & 0xFF, 0x04])
@@ -337,11 +343,11 @@ class SX1262:
         return self.gpio.get_value(PIN_DIO1) == self._Value.ACTIVE
 
     def start_cad(self):
-        """Channel activity detection: 2 symbols at SF12, detPeak 30, detMin 10
-        (Semtech AN1200.48, the values RadioLib uses on the Heltec). ~70 ms."""
+        """Channel activity detection: 2 symbols, detPeak for the SF, detMin 10
+        (Semtech AN1200.48, the values RadioLib uses on the Heltec). ~70 ms at SF12."""
         self.cmd(0x80, [0x00])
         self.clear_irq()
-        self.cmd(0x88, [0x01, 30, 10, 0x00, 0x00, 0x00, 0x00])   # SetCadParams, exit to standby
+        self.cmd(0x88, [0x01, CAD_PEAK[self.sf], 10, 0x00, 0x00, 0x00, 0x00])   # SetCadParams, exit to standby
         self.cmd(0xC5)                                           # SetCad
 
     def rssi_inst(self):
@@ -624,6 +630,7 @@ class State:
         self.poke = POKE_DEFAULT    # seconds between pokes, 0 = off
         self.pong = True            # answer "/ping" with "!pong"
         self.show_tests = True      # show !poke, /ping, !pong in the chat (/pings on|off)
+        self.sf = SF                # spreading factor, the same on every station
         self.cca = True             # channel check before sending
         self.ccam = CCA_MARGIN_DB   # energy margin above the noise floor, dB
         self.load()
@@ -669,6 +676,8 @@ class State:
             c = json.load(open(CFG))
             self.power = max(-9, min(22, int(c.get("power", self.power))))
             self.beacon = bool(c.get("beacon", self.beacon))
+            sf = int(c.get("sf", self.sf))
+            self.sf = sf if 7 <= sf <= 12 else SF
             self.cca = bool(c.get("cca", self.cca))
             self.ccam = max(2, min(30, int(c.get("ccam", self.ccam))))
             p = int(c.get("poke", self.poke))
@@ -681,7 +690,7 @@ class State:
     def save(self):
         try:
             os.makedirs(os.path.dirname(CFG), exist_ok=True)
-            json.dump({"power": self.power, "beacon": self.beacon, "poke": self.poke,
+            json.dump({"power": self.power, "sf": self.sf, "beacon": self.beacon, "poke": self.poke,
                        "cca": self.cca, "ccam": self.ccam, "pong": self.pong,
                        "pings": self.show_tests}, open(CFG, "w"))
         except Exception:
@@ -1045,7 +1054,7 @@ class App:
                           % ", ".join(sorted(set(users))))
         self.cap_prev = cap_power_on()
         self.radio = SX1262()
-        self.radio.begin(self.st.power)
+        self.radio.begin(self.st.power, self.st.sf)
         self.radio.start_rx()
         import serial
         try:
@@ -1072,7 +1081,7 @@ class App:
             if not force and self.radio.configured():
                 return True
             cap_power_on()                      # 5 V + antenna switch (the I/O expander resets too)
-            self.radio.begin(self.st.power)
+            self.radio.begin(self.st.power, self.st.sf)
             self.radio.start_rx()
             self.hdr_since = 0.0
             self.st.add(AMBER, time.strftime("%H:%M ") + "radio was reset - set up again")
@@ -1098,7 +1107,7 @@ class App:
             return False
         if frame is None:
             frame = encode(text, st.nick)
-        air = airtime_s(len(frame))
+        air = airtime_s(len(frame), st.sf)
         if st.duty_used() + air > DUTY * 3600:
             st.say("Duty cycle limit (10%/h): try later")
             return False
@@ -1456,6 +1465,7 @@ class App:
                       "Fn+Esc  lock / unlock the keyboard (beacons carry on)",
                       "/nick NAME  nickname, now %s" % st.nick,
                       "/power DBM  TX power -9..22, now %+d" % st.power,
+                      "/sf N  spreading factor 7-12, now %d (all stations the same)" % st.sf,
                       "/beacon on|off  position beacons, now %s" % ("on" if st.beacon else "off"),
                       "Fn+F / Fn+X  previous / next sent line;  Fn+L / Fn+M  scroll messages",
                       "Fn+K / Fn+N  oldest / newest message",
@@ -1492,6 +1502,23 @@ class App:
             self.radio.set_power(p)
             st.save()
             st.add(AMBER, "TX power %+d dBm" % p)
+        elif cmd == "/sf":
+            if not arg:
+                st.add(AMBER, "Spreading factor is SF%d" % st.sf)
+                return
+            if arg not in ("7", "8", "9", "10", "11", "12"):
+                st.say("Use /sf 7 to /sf 12")
+                return
+            if self.txing:
+                st.say("Sending, try /sf again in a moment")
+                return
+            st.sf = int(arg)
+            self.radio.cmd(0x80, [0x00])                  # standby
+            self.radio.set_sf(st.sf)
+            self.radio.start_rx()
+            self.hdr_since = 0.0
+            st.save()
+            st.add(AMBER, "Spreading factor is now SF%d (all stations must use the same)" % st.sf)
         elif cmd == "/beacon":
             if arg not in ("on", "off"):
                 st.say("Use /beacon on or /beacon off")
@@ -1732,7 +1759,7 @@ class App:
         tasks = [asyncio.create_task(self.render_loop()), asyncio.create_task(self.kbd_loop())]
         try:
             self.open_hw()
-            self.st.add(AMBER, "lorachat GPS - 869.525 SF12, nick %s" % self.st.nick)
+            self.st.add(AMBER, "lorachat GPS - 869.525 SF%d, nick %s" % (self.st.sf, self.st.nick))
             self.mark()
             tasks.append(asyncio.create_task(self.radio_loop()))
         except Exception as e:

@@ -17,7 +17,7 @@
  * the port is /dev/ttyACM0 (303a:1001), esptool resets it without BOOT.
  *
  * On air (must match the M5 app, EU_868):
- *   869.525 MHz, BW 125 kHz, SF12, CR 4/5, sync word 0x34 (RadioLib value),
+ *   869.525 MHz, BW 125 kHz, SF12 (default, /sf N), CR 4/5, sync word 0x34 (RadioLib value),
  *   preamble 20, explicit header, CRC on, normal IQ (RadioLib defaults).
  *   Payload: 0x80|nicklen, nick (1-10 printable ASCII),
  *            optional 0x1D + 8 upper-case hex = FNV-1a 32 of the replied text,
@@ -32,7 +32,7 @@
  *   2. energy: the instantaneous RSSI in the 125 kHz channel is above the
  *      noise floor + margin - catches any kind of signal (Meshtastic, MeshCore,
  *      LoRaWAN, FSK, ...), as long as it is above the noise
- *   3. CAD: the SX1262 detects LoRa at our SF12/125 kHz, also below the noise
+ *   3. CAD: the SX1262 detects LoRa at our SF/125 kHz, also below the noise
  * Busy: wait a random 1-5 s and check again, up to 8 checks, then give up
  * (the text goes back to the typing line). /cca shows and sets it.
  *
@@ -56,7 +56,7 @@
 // ---- radio settings (same as the M5 app, EU_868) ----
 #define FREQUENCY        869.525
 #define BANDWIDTH        125.0
-#define SPREADING_FACTOR 12
+#define DEFAULT_SF       12      // 7-12; /sf changes it (kept in flash)
 #define CODING_RATE      5
 #define SYNC_WORD        0x34
 #define PREAMBLE         20
@@ -95,6 +95,7 @@ static const size_t MAX_REPLY_MSG = 107;
 Preferences prefs;
 String nick = "heltec4";
 int txPower = DEFAULT_POWER;
+int sf = DEFAULT_SF;             // spreading factor, must be the same on every station
 volatile bool rxFlag = false;
 uint32_t rxCount = 0, txCount = 0, crcCount = 0, lostCount = 0, hdrErrCount = 0;
 uint32_t headerSeenAt = 0;        // millis when a valid header was seen, 0 = none
@@ -224,7 +225,7 @@ int hexVal(char c) {
 //                                                    only while the service renews lc;M=1
 // Host -> Heltec (OSC) also: lc;L=<preamble symbols>;<hex frame>  send a raw frame
 // with a long preamble (long-TX test burst; at SF12 one symbol = 32.8 ms, so
-// 153 symbols = about 5 s, 916 = 30 s; limit 1000)
+// 153 symbols = about 5 s, 916 = 30 s; limit 33 s)
 void apc(const String &body) {
   if (!machine) return;
   Serial.print("\e_lcx;"); Serial.print(body); Serial.print("\e\\");
@@ -366,11 +367,11 @@ void drawDivider() {
   uint32_t used = dutyUsedMs();
   if (haveLast)
     snprintf(b, sizeof b, "-- %.3f SF%d/%dk %ddBm -- duty %.1f%% -- last %.0fdBm %.1fdB -- rx %lu tx %lu bad %lu ",
-             FREQUENCY, SPREADING_FACTOR, (int)BANDWIDTH, txPower, used / 36000.0, lastRssi, lastSnr,
+             FREQUENCY, sf, (int)BANDWIDTH, txPower, used / 36000.0, lastRssi, lastSnr,
              (unsigned long)rxCount, (unsigned long)txCount, (unsigned long)(crcCount + lostCount + hdrErrCount));
   else
     snprintf(b, sizeof b, "-- %.3f SF%d/%dk %ddBm -- duty %.1f%% -- rx %lu tx %lu bad %lu ",
-             FREQUENCY, SPREADING_FACTOR, (int)BANDWIDTH, txPower, used / 36000.0,
+             FREQUENCY, sf, (int)BANDWIDTH, txPower, used / 36000.0,
              (unsigned long)rxCount, (unsigned long)txCount, (unsigned long)(crcCount + lostCount + hdrErrCount));
   String s(b);
   float nf = noiseFloor();
@@ -485,7 +486,7 @@ void addMsg(const Msg &src) {
 
 void hello() {
   apc("HI;" + nick + ";" + String(txPower) + ";" + String(dutyUsedMs()) + ";" + String(rxCount) + ";" +
-      String(txCount) + ";" + String(crcCount + lostCount + hdrErrCount) + ";" + String(millis() / 1000));
+      String(txCount) + ";" + String(crcCount + lostCount + hdrErrCount) + ";" + String(millis() / 1000) + ";" + String(sf));
 }
 
 void info(const String &s) {
@@ -597,7 +598,7 @@ String channelBusy() {
     if (hits >= CCA_MIN_HITS)
       return "signal " + String(peak, 0) + " dBm, floor " + String(nf, 0);
   }
-  // 3. CAD: LoRa at SF12/125 kHz, also below the noise floor
+  // 3. CAD: LoRa at our SF/125 kHz, also below the noise floor
   radio.clearDio1Action();                     // CAD uses DIO1 too
   int st = radio.scanChannel();
   rxFlag = false;
@@ -781,6 +782,7 @@ void help() {
   info("/nick NAME  set nickname (1-10 printable ASCII), now: " + nick);
   info("/rxcal [N]  RX level correction for the LNA, now " + String(rssiOffset) + " dB");
   info("/power DBM  TX output " + String(POWER_MIN) + ".." + String(POWER_MAX) + ", now: " + String(txPower) + " dBm");
+  info("/sf N       spreading factor 7-12, now: " + String(sf) + " (all stations must use the same)");
   info("/time HH:MM set clock (lorachat sets it from the computer)    /clear  clear messages");
   info("/cca        channel check before TX: show;  /cca on|off;  /cca N  margin N dB above floor");
   info("Ctrl+L redraw (also after resizing)    Ctrl+U clear input line");
@@ -819,6 +821,24 @@ void command(String line) {
     info("RX level correction: readings lowered by " + String(rssiOffset) + " dB (LNA gain; default " + String(RSSI_OFFSET) +
          ", /rxcal N to change)");
     setStatus("");
+  }
+  else if (cmd == "/sf") {
+    if (arg.length() == 0) { info("Spreading factor is SF" + String(sf)); setStatus(""); return; }
+    int n = arg.toInt();
+    if (String(n) != arg || n < 7 || n > 12) { setStatus("Spreading factor: /sf 7 to /sf 12"); return; }
+    if (pend.active) { setStatus("A message is waiting to be sent, try /sf again in a moment"); return; }
+    radio.standby();
+    int st = radio.setSpreadingFactor(n);      // also sets the low data rate optimisation
+    if (st != RADIOLIB_ERR_NONE) {
+      radio.setSpreadingFactor(sf);
+      startRx();
+      setStatus("Spreading factor not changed (" + String(st) + ")"); return;
+    }
+    sf = n; prefs.putInt("sf", n);
+    rxFlag = false;
+    startRx();
+    info("Spreading factor is now SF" + String(sf) + ". Only stations on SF" + String(sf) + " can hear this one.");
+    setStatus(""); hello();
   }
   else if (cmd == "/time") {
     int c = arg.indexOf(':');
@@ -888,7 +908,8 @@ void oscCommand(const String &s) {
     if (semi < 0) return;
     long pre = s.substring(5, semi).toInt();
     String hx = s.substring(semi + 1);
-    if (pre < 8 || pre > 1000 || hx.length() < 2 || hx.length() % 2 || hx.length() / 2 > sizeof pend.buf) { setStatus("Bad long TX request"); return; }
+    // at most 33 s of preamble at the current SF
+    if (pre < 8 || pre > 65535 || pre * (1 << sf) / 125 > 33000 || hx.length() < 2 || hx.length() % 2 || hx.length() / 2 > sizeof pend.buf) { setStatus("Bad long TX request"); return; }
     if (pend.active) { setStatus("Long TX refused: another frame is waiting to be sent"); return; }
     for (size_t i = 0; i < hx.length() / 2; i++) {
       int a = hexVal(hx[2 * i]), b = hexVal(hx[2 * i + 1]);
@@ -989,12 +1010,14 @@ void setup() {
   prefs.begin("lorachat", false);
   nick = prefs.getString("nick", "heltec4");
   txPower = constrain(prefs.getInt("power", DEFAULT_POWER), POWER_MIN, POWER_MAX);
+  sf = prefs.getInt("sf", DEFAULT_SF);
+  if (sf < 7 || sf > 12) sf = DEFAULT_SF;
   ccaOn = prefs.getBool("cca", true);
   ccaMargin = prefs.getInt("ccam", CCA_MARGIN_DB);
   rssiOffset = prefs.getInt("rxcal", RSSI_OFFSET);
 
   femOn();   // GC1109 powered and enabled before the radio starts
-  int st = radio.begin(FREQUENCY, BANDWIDTH, SPREADING_FACTOR, CODING_RATE, SYNC_WORD, chipPower(txPower), PREAMBLE);
+  int st = radio.begin(FREQUENCY, BANDWIDTH, sf, CODING_RATE, SYNC_WORD, chipPower(txPower), PREAMBLE);
   if (st != RADIOLIB_ERR_NONE) {
     display.clear(); display.drawString(0, 0, "Radio init failed " + String(st)); display.display();
     // Keep USB serial alive (no tight loop, no reboot loop) so it can still be reflashed.
@@ -1007,7 +1030,7 @@ void setup() {
   drawOled();
   drawFull();
   querySize();
-  info("Ready. 869.525 MHz SF12 BW125 CR4/5 sync 0x34. Type /help for commands.");
+  info("Ready. 869.525 MHz SF" + String(sf) + " BW125 CR4/5 sync 0x34. Type /help for commands.");
 }
 
 void loop() {

@@ -48,7 +48,6 @@ HISTORY = 400            # events sent to a new chat page
 # code = HMAC-SHA256(shared secret, everything before it)[:8].
 LONGTX_KEY = os.environ.get("LORACHAT_LONGTX_KEY", "/etc/lorachat/longtx.key")
 LONGTX_WINDOW = int(os.environ.get("LORACHAT_LONGTX_WINDOW", "7200"))   # s, Cardputer clock may drift
-LONGTX_SYMBOL_S = 0.032768   # one SF12/125 kHz symbol; the burst = this many preamble symbols
 LONGTX_GAP = 20          # s, at least this long after the end of a burst
 LONGTX_DUTY_MAX_MS = 288000   # no burst when more than 8 % of the hour is already used
 LONGTX_DEF = 5           # s, plain /longtx from the web chat; /longtx N = 5-30 s
@@ -75,6 +74,11 @@ PONG_GAP = 10           # s, at most one answer in this time
 # check there is still room. 2500 is about 2.5 seconds - a safe over-estimate of
 # how long one reply takes. (The radio also enforces the hourly cap itself.)
 PONG_AIRTIME_MS = 2500
+
+def symbol_s(sf):
+    """Length of one LoRa symbol at 125 kHz, in seconds (SF12: 0.032768)."""
+    return 2 ** sf / 125000
+
 
 def pong_text(nick, rssi, snr):
     """Build the short reply we send when another radio "pings" us.
@@ -517,6 +521,9 @@ class Service:
             first = up < self.state["uptime"] or self.state["uptime"] == 0
             self.state.update(nick=f[2], power=int(f[3]), duty_ms=int(f[4]), rx=int(f[5]),
                               tx=int(f[6]), bad=int(f[7]), uptime=up, link=True)
+            # firmware with /sf reports its spreading factor last; older firmware is always SF12
+            sf = int(f[9]) if len(f) >= 10 and f[9].isdigit() else 12
+            self.state["sf"] = sf if 7 <= sf <= 12 else 12
             if first:
                 self.send_clock()
             self.broadcast({"type": "state", "state": self.state})
@@ -634,7 +641,7 @@ class Service:
             self.longtx_last = now
             self.longtx_last_dur = dur
             burst = b"LTXR" + (self.state.get("nick") or HOST).encode("ascii", "replace")[:10]
-            self.osc("lc;L=%d;%s" % (round(dur / LONGTX_SYMBOL_S), burst.hex()))
+            self.osc("lc;L=%d;%s" % (round(dur / symbol_s(self.state["sf"])), burst.hex()))
             ev.update(ok=True, result="burst queued")
             log.info("long TX request accepted (clock skew %d s)", ev["skew"])
         self.record(ev)

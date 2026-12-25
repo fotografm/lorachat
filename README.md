@@ -115,7 +115,7 @@ Same as the M5 app's EU_868 region:
 |---|---|
 | Frequency | 869.525 MHz |
 | Bandwidth | 125 kHz |
-| Spreading factor | 12 |
+| Spreading factor | 12 (default; `/sf N` sets 7-12, see [below](#spreading-factor)) |
 | Coding rate | 4/5 |
 | Sync word | 0x34 (RadioLib value; SX126x registers `0x34 0x44`) |
 | Preamble | 20 symbols |
@@ -135,6 +135,22 @@ optional       0x1D + 8 upper-case hex digits = FNV-1a 32-bit hash of the
                text being replied to (the text only, not the nickname)
 rest           message text (max 116 bytes, 107 with a reply reference)
 ```
+
+### Spreading factor
+
+`/sf 8` (any of 7-12) changes the spreading factor of **that station only**,
+at once and without reflashing; plain `/sf` shows it. It is kept in flash (Cardputer:
+in its settings file). It works in the Heltec and XIAO terminal, in the web chat
+and in lorachat GPS. New and erased boards start on SF12.
+
+**All stations must use the same value:** stations on different spreading
+factors do not hear each other. Agree the time of a change, and what to go
+back to, by some other means than lorachat. The stock M5 LoRa app always uses
+SF12.
+
+Each step down roughly halves the time on air and costs about 2.5 dB of
+sensitivity: SF12 decodes down to about -20 dB SNR, SF10 -15, SF8 -10. Times on
+air elsewhere in this file are for SF12.
 
 There are no acknowledgements. "Sent" only means the sender's radio finished
 transmitting.
@@ -203,6 +219,7 @@ shows the last 5 messages.
 | `/r N text` | reply to message #N (max 107 characters) |
 | `/nick NAME` | nickname, 1-10 printable ASCII (default `heltec`) |
 | `/power DBM` | TX power, -9 to 22 dBm (default -9) |
+| `/sf N` | spreading factor 7-12, the same on every station (default 12, [details](#spreading-factor)); `/sf` shows it |
 | `/time HH:MM` | set the clock by hand |
 | `/cca` | channel check before sending: show / `on` / `off` / margin `N` dB ([details](#channel-check-before-transmitting)) |
 | `/clear` | clear the message list |
@@ -318,13 +335,13 @@ Besides the screen, the firmware has a small machine interface, used by
 | `lc;Q` | ask for a `HI` report now |
 | `lc;S=<8 hex or ->;<text as hex>` | send a message (optionally as a reply) |
 | `lc;M=1` / `lc;M=0` | live signal meter on for 10 s (renew to keep it running) / off |
-| `lc;L=<pre>;<frame as hex>` | send a raw frame (no nick header) with a preamble of `pre` symbols, 8-1000: the long-TX test burst ([section 7](#long-tx-test-and-signal-view)). Goes through the channel check and duty count like a message; the preamble is set back to 20 afterwards |
+| `lc;L=<pre>;<frame as hex>` | send a raw frame (no nick header) with a preamble of `pre` symbols (8 or more, at most 33 s): the long-TX test burst ([section 7](#long-tx-test-and-signal-view)). Goes through the channel check and duty count like a message; the preamble is set back to 20 afterwards |
 
 Heltec to host, as APC strings (`ESC _ lcx;... ESC \`), only in machine mode:
 
 | String | Meaning |
 |---|---|
-| `HI;nick;power;duty_ms;rx;tx;bad;uptime_s` | status, every 10 s |
+| `HI;nick;power;duty_ms;rx;tx;bad;uptime_s;sf` | status, every 10 s (`sf` is missing in older firmware, which is always SF12) |
 | `RX;rssi;snr;frame as hex` | frame received |
 | `TX;airtime_ms;frame as hex` | frame sent |
 | `BAD;CRC/HDR/LOST;rssi;len` | damaged or lost frame |
@@ -808,6 +825,7 @@ and icon. Remove it: `install.sh --remove-poweroff`.
 | `/pong` / `/pong on` / `/pong off` | answer other stations' `/ping` with `!pong`: show / on (default) / off |
 | `/pings on` / `/pings off` | show / hide `!poke`, `/ping`, `!pong` lines in the chat (default on) |
 | `/cca` / `/cca on` / `/cca off` / `/cca N` | channel check before sending: show / on / off / margin N dB (2-30, default 6) |
+| `/sf N` | spreading factor 7-12, the same on every station ([details](#spreading-factor)) |
 | `/longtx` / `/longtx N` | long-TX test: ask ct154 for a 5 s (or N = 5-30 s) burst |
 | `/meter` | signal view on / off |
 | `/help` | keys and commands |
