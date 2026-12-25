@@ -255,6 +255,7 @@ class Service:
         self.pty_name = None
         self.pty_in_use = False
         self.capture = None                     # screen output of a command from the web chat
+        self.capture_status = ""                # last status line text during that command
         self.meter_ws = set()                   # chat pages with the live signal meter open
         self.longtx_used = {}                   # request times already served (no replays)
         self.longtx_last = 0.0
@@ -532,6 +533,8 @@ class Service:
                 text = bytes.fromhex(f[2]).decode("utf-8", "replace")
             except ValueError:
                 return
+            if self.capture is not None and text:
+                self.capture_status = text
             self.broadcast({"type": "status", "text": text})
         elif kind in ("RX", "TX"):
             if kind == "RX" and len(f) >= 5:
@@ -865,6 +868,7 @@ class Service:
             return "Previous command still running, try again in a moment"
         log.info("command from the web chat: %s", text)
         self.capture = bytearray()
+        self.capture_status = ""
         try:
             self.ser.write(b"\x15" + text.encode() + b"\r")
         except Exception as ex:
@@ -897,6 +901,8 @@ class Service:
                 lines[-1] += " " + t
             elif t not in lines:
                 lines.append(t)
+        if not lines and self.capture_status:      # refused: show why, not "(done)"
+            lines.append(self.capture_status)
         if text.split()[0].lower() in ("/help", "/?"):
             lines += ["/longtx [N]  ask another lorachat station for an N s burst (5-30, default 5)",
                       "/longtx answer on|off  answer other stations' long-TX requests, now %s"

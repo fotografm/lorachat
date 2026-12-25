@@ -733,6 +733,7 @@ void command(String line) {
   String cmd = line, arg;
   int sp = line.indexOf(' ');
   if (sp > 0) { cmd = line.substring(0, sp); arg = line.substring(sp + 1); arg.trim(); }
+  cmd.toLowerCase();                           // /SF 8 = /sf 8
   input = "";
   if (cmd == "/help" || cmd == "/?") { help(); setStatus(""); }
   else if (cmd == "/nick") {

@@ -1459,6 +1459,7 @@ class App:
     def command(self, line):
         st = self.st
         cmd, _, arg = line.partition(" ")
+        cmd = cmd.lower()                          # /SF 8 = /sf 8
         arg = arg.strip()
         if cmd in ("/help", "/?"):
             for t in ("Enter send, Tab position now, Fn+L/M scroll, Esc twice quit",
