@@ -3,3 +3,4 @@ __pycache__/
 *.bin
 firmware/build-xiao/
 firmware/build-v4/
+firmware/build-rak/

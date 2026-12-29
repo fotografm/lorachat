@@ -7,7 +7,7 @@ the M5Stack CardputerZero** (Cap LoRa-1262, EU_868 settings).
 use exactly the same on-air format, so they talk to each other and to the
 stock M5 LoRa app:
 
-1. **CardputerZero with the GNSS/LoRa Cap: [lorachat GPS](#8-lorachat-gps-cardputerzero-app).**
+1. **CardputerZero with the GNSS/LoRa Cap: [lorachat GPS](#9-lorachat-gps-cardputerzero-app).**
    A launcher app for the CardputerZero. Chat, plus GPS positioning:
    smart position beacons (only when it has a fix), a GPS status icon with
    the satellite count, and a daily GPX log of its own track and of the
@@ -16,9 +16,9 @@ stock M5 LoRa app:
    Firmware you flash to the Heltec. The whole chat runs inside the board:
    plug it into any computer over USB and chat from a plain serial terminal
    such as `picocom`. No GPS is possible with this version. The optional
-   [lorachat terminal client](#6-lorachat-terminal-client) is only a small
+   [lorachat terminal client](#7-lorachat-terminal-client) is only a small
    launcher for it that sets the Heltec clock and quits cleanly.
-3. **Debian-based machine: [lorachatd service](#7-lorachatd-service-web-chat-map-logs).**
+3. **Debian-based machine: [lorachatd service](#8-lorachatd-service-web-chat-map-logs).**
    An always-on service for a Debian machine or container, with a Heltec V3
    (running the firmware above) attached by USB as its radio. Besides the
    simple chat, in a web browser, it decodes the GPS position beacons and
@@ -42,14 +42,14 @@ read.
 
 | Version | Runs on | GPS |
 |---|---|---|
-| [lorachat GPS](#8-lorachat-gps-cardputerzero-app) | CardputerZero + Cap LoRa-1262 (GNSS + LoRa) | sends position beacons, logs GPX |
-| [Heltec firmware](#3-heltec-v3-firmware) (+ [lorachat terminal](#6-lorachat-terminal-client)) | Heltec V3 + any computer with a serial terminal | none |
-| [lorachatd service](#7-lorachatd-service-web-chat-map-logs) | Debian machine or container + Heltec V3 | decodes beacons, map, GPX |
+| [lorachat GPS](#9-lorachat-gps-cardputerzero-app) | CardputerZero + Cap LoRa-1262 (GNSS + LoRa) | sends position beacons, logs GPX |
+| [Heltec firmware](#3-heltec-v3-firmware) (+ [lorachat terminal](#7-lorachat-terminal-client)) | Heltec V3 + any computer with a serial terminal | none |
+| [lorachatd service](#8-lorachatd-service-web-chat-map-logs) | Debian machine or container + Heltec V3 | decodes beacons, map, GPX |
 
 > **Disclaimer:** use this repository entirely at your own risk. The author
 > cannot be held responsible for any damage, including a bricked Heltec,
 > CardputerZero or Cap, lost data or settings, or misuse of the radio. See
-> [Disclaimer](#13-disclaimer).
+> [Disclaimer](#14-disclaimer).
 
 ```
 Heltec terminal (picocom / lorachat)
@@ -74,14 +74,15 @@ Heltec terminal (picocom / lorachat)
 3. [Heltec V3 firmware](#3-heltec-v3-firmware)
 4. [XIAO ESP32S3 + Wio-SX1262 firmware (XIAO only)](#4-xiao-esp32s3--wio-sx1262-firmware-xiao-only)
 5. [Heltec V4.2 firmware (V4.2 only)](#5-heltec-v42-firmware-v42-only)
-6. [lorachat terminal client](#6-lorachat-terminal-client)
-7. [lorachatd service: web chat, map, logs](#7-lorachatd-service-web-chat-map-logs)
-8. [lorachat GPS: CardputerZero app](#8-lorachat-gps-cardputerzero-app)
-9. [Position messages](#9-position-messages)
-10. [Notes and quirks](#10-notes-and-quirks)
-11. [Repository layout](#11-repository-layout)
-12. [Licence](#12-licence)
-13. [Disclaimer](#13-disclaimer)
+6. [RAK4631 firmware (RAK4631 only)](#6-rak4631-firmware-rak4631-only)
+7. [lorachat terminal client](#7-lorachat-terminal-client)
+8. [lorachatd service: web chat, map, logs](#8-lorachatd-service-web-chat-map-logs)
+9. [lorachat GPS: CardputerZero app](#9-lorachat-gps-cardputerzero-app)
+10. [Position messages](#10-position-messages)
+11. [Notes and quirks](#11-notes-and-quirks)
+12. [Repository layout](#12-repository-layout)
+13. [Licence](#13-licence)
+14. [Disclaimer](#14-disclaimer)
 
 ---
 
@@ -97,6 +98,9 @@ Heltec terminal (picocom / lorachat)
   has its own sketch and section:
   [section 5](#5-heltec-v42-firmware-v42-only). On Linux it shows up as
   `/dev/ttyACM0` (`303a:1001`).
+- Or a **RAKwireless RAK4631** on a WisBlock base board, with an 868 MHz
+  antenna. It has its own sketch and section:
+  [section 6](#6-rak4631-firmware-rak4631-only).
 - **M5Stack CardputerZero with the Cap LoRa-1262** (SX1262 + ATGM336H GPS)
   for the M5 LoRa app and for lorachat GPS. The M5 LoRa app must be **1.0.4 or
   later** (1.0.1, as on the first images, fails with "PI4IO / POL write
@@ -222,7 +226,7 @@ shows the last 5 messages.
 | `/sf N` | spreading factor 7-12, the same on every station (default 12, [details](#spreading-factor)); `/sf` shows it |
 | `/time HH:MM` | set the clock by hand |
 | `/cca` | channel check before sending: show / `on` / `off` / margin `N` dB ([details](#channel-check-before-transmitting)) |
-| `/rxboost` | (V3 and V4.2 firmware) SX1262 boosted receive gain: show / `on` / `off` (default off, kept in flash). Shows `RX Gain ON` or `OFF` as read back from the radio chip; also on the web chat's settings line. Lowered the receiver's own noise by about 1 dB on our Heltec V3 (measured without antenna); no use where outside noise sets the floor |
+| `/rxboost` | (V3, V4.2 and RAK4631 firmware) SX1262 boosted receive gain: show / `on` / `off` (default off, kept in flash). Shows `RX Gain ON` or `OFF` as read back from the radio chip; also on the web chat's settings line. Lowered the receiver's own noise by about 1 dB on our Heltec V3 (measured without antenna); no use where outside noise sets the floor |
 | `/clear` | clear the message list |
 | `/help` | list commands and keys |
 | `/exit` | quit the `lorachat` terminal at once (in picocom: Ctrl+A Ctrl+X) |
@@ -336,13 +340,13 @@ Besides the screen, the firmware has a small machine interface, used by
 | `lc;Q` | ask for a `HI` report now |
 | `lc;S=<8 hex or ->;<text as hex>` | send a message (optionally as a reply) |
 | `lc;M=1` / `lc;M=0` | live signal meter on for 10 s (renew to keep it running) / off |
-| `lc;L=<pre>;<frame as hex>` | send a raw frame (no nick header) with a preamble of `pre` symbols (8 or more, at most 33 s): the long-TX test burst ([section 7](#long-tx-test-and-signal-view)). Goes through the channel check and duty count like a message; the preamble is set back to 20 afterwards |
+| `lc;L=<pre>;<frame as hex>` | send a raw frame (no nick header) with a preamble of `pre` symbols (8 or more, at most 33 s): the long-TX test burst ([section 8](#long-tx-test-and-signal-view)). Goes through the channel check and duty count like a message; the preamble is set back to 20 afterwards |
 
 Heltec to host, as APC strings (`ESC _ lcx;... ESC \`), only in machine mode:
 
 | String | Meaning |
 |---|---|
-| `HI;nick;power;duty_ms;rx;tx;bad;uptime_s;sf;rxgain` | status, every 10 s (`sf` is missing in older firmware, which is always SF12; `rxgain` = `ON`/`OFF`/`?` read back from the radio chip, only in V3 and V4.2 firmware with `/rxboost`) |
+| `HI;nick;power;duty_ms;rx;tx;bad;uptime_s;sf;rxgain` | status, every 10 s (`sf` is missing in older firmware, which is always SF12; `rxgain` = `ON`/`OFF`/`?` read back from the radio chip, only in V3, V4.2 and RAK4631 firmware with `/rxboost`) |
 | `RX;rssi;snr;frame as hex` | frame received |
 | `TX;airtime_ms;frame as hex` | frame sent |
 | `BAD;CRC/HDR/LOST;rssi;len` | damaged or lost frame |
@@ -501,7 +505,57 @@ being opened itself: the ESP32-S3's USB serial/JTAG has no DTR/RTS status, and
 Linux keeps reading the board's output even while no program has the port
 open.
 
-## 6. lorachat terminal client
+## 6. RAK4631 firmware (RAK4631 only)
+
+> **This section is only for the RAKwireless RAK4631** (WisBlock Core, tested on
+> a RAK19007 base board). It has a different processor (Nordic nRF52840, not
+> ESP32), its own sketch, build tools and flashing method.
+
+It is the Heltec V3 firmware ported to the RAK4631: the same VT100 screen,
+[commands](#using-it) (including `/sf` and `/rxboost`), channel check and
+[side channel](#side-channel-for-programs), so `lorachat` and lorachatd work
+with it unchanged. There is no display support.
+
+| | RAK4631 |
+|---|---|
+| Sketch | `firmware/LoRa_SimpleChat_RAK4631/LoRa_SimpleChat_RAK4631.ino` |
+| Board (FQBN) | `rakwireless:nrf52:WisCoreRAK4631Board` (RAKwireless nRF Boards 0.21.20) |
+| Serial port | `/dev/ttyACM0` (`239a:8029`; in the bootloader `239a:0029` or `239a:002a`) |
+| Libraries | RadioLib 6.6.0 only |
+| LED | the green LED flashes on receive and lights while sending |
+| Default nickname / TX power | `rak` / -9 dBm (`/power` -9 to 22; kept in flash) |
+| Radio pins | NSS 42, SCK 43, MOSI 44, MISO 45, BUSY 46, DIO1 47, RESET 38 |
+| Antenna switch | GPIO 37 HIGH (power), DIO2 (transmit / receive) |
+| TCXO | 1.8 V (DIO3) |
+
+**Fit the antenna** before anything can transmit.
+
+### Build and flash
+
+One time: install the board package, RadioLib and Adafruit's flashing tool.
+
+```
+U=https://raw.githubusercontent.com/RAKWireless/RAKwireless-Arduino-BSP-Index/main/package_rakwireless_index.json
+arduino-cli core install rakwireless:nrf52@0.21.20 --additional-urls $U
+arduino-cli lib install --no-deps RadioLib@6.6.0
+pipx install adafruit-nrfutil
+```
+
+Close any program that has the port open, then:
+
+```
+cd firmware
+B=rakwireless:nrf52:WisCoreRAK4631Board
+arduino-cli compile -b $B --output-dir build-rak LoRa_SimpleChat_RAK4631
+adafruit-nrfutil dfu serial -pkg build-rak/LoRa_SimpleChat_RAK4631.ino.zip -p /dev/ttyACM0 -b 115200 --singlebank --touch 1200
+```
+
+The board's own bootloader stays in place and the saved settings are kept. If
+the firmware ever hangs, a double press on RESET starts the bootloader; then run
+the last command without `--touch 1200`. The port may come back under another
+number (`/dev/ttyACM1`) after a restart.
+
+## 7. lorachat terminal client
 
 `lorachat` is a small Python program (standard library only) that replaces
 picocom for the Heltec:
@@ -515,12 +569,12 @@ lorachat                   # or: lorachat /dev/ttyUSB1
   (also after resizing).
 - Uses `/run/lorachat/tty` when the lorachatd service is running (so service
   and terminal share the Heltec), otherwise `/dev/ttyUSB0` (Heltec V3), then
-  `/dev/ttyACM0` (Heltec V4.2, XIAO).
+  `/dev/ttyACM0` (Heltec V4.2, XIAO, RAK4631).
 - Quit with **Ctrl+A** then **Ctrl+X**, or type `/exit`.
 
 Non-root users need to be in the `dialout` group.
 
-## 7. lorachatd service: web chat, map, logs
+## 8. lorachatd service: web chat, map, logs
 
 `server/lorachatd.py` turns a machine with a Heltec into an always-on chat
 station. It records the open channel and every GPS track even when nobody is
@@ -587,7 +641,7 @@ Put the login on the proxy: anyone who gets in can transmit.
   messages, reads `869.525 SF12/125k -- My TX pwr
   -9dBm -- RX Gain OFF -- LTX answer on -- auto poke off -- duty 0.3% -- rx 2 tx 3 bad 0`:
   **My TX pwr** is this Heltec's transmit power, **RX Gain** the boosted receive
-  gain (`/rxboost`, V3 and V4.2) as read back from the chip, **LTX answer** the long-TX
+  gain (`/rxboost`, V3, V4.2 and RAK4631) as read back from the chip, **LTX answer** the long-TX
   answering switch, **auto poke** the automatic `!poke` interval. It stays
   visible with the meter off.
 - **Colours:** what this station transmits is **red**, what it receives is
@@ -632,7 +686,7 @@ Put the login on the proxy: anyone who gets in can transmit.
     stops by itself 10 s after the last renewal, so a terminal on the same
     Heltec never gets them.
 - **Long-TX test:** lorachatd answers a Cardputer's long-TX request with a
-  burst of 5-30 s ([section 7](#long-tx-test-and-signal-view)). Each request
+  burst of 5-30 s ([section 8](#long-tx-test-and-signal-view)). Each request
   shows as an amber line with its length, level, the sender's clock offset
   and the result ("burst queued" or why it was refused), and the burst as
   "long TX burst sent, N s on air". The sender's clock usually shows about
@@ -674,7 +728,9 @@ Put the login on the proxy: anyone who gets in can transmit.
   it was (idea and code: adingbatponder). The
   Cardputer app answers a plain `!pong`. On the receiving page the RSSI / SNR
   measured for the pong itself follow in amber: one line shows the path in
-  both directions. A station
+  both directions. A longer ping, `/ping` + space + anything, is answered too:
+  other stations may pad theirs with dots so that ping and answer are on air
+  equally long. A station
   answers at most once every 10 s, never its own ping, and not when the duty
   cycle limit is close. `/pong off` stops this station answering, `/pong on`
   switches it back (default on), plain `/pong` shows it; kept in
@@ -729,7 +785,7 @@ browser needs internet access for the map.
 the Heltec is unplugged) and set the container's timezone, or the clock sent
 to the Heltec will be UTC.
 
-## 8. lorachat GPS: CardputerZero app
+## 9. lorachat GPS: CardputerZero app
 
 `cardputer/lorachat_gps.py` is a launcher app for the CardputerZero. It drives
 the Cap's SX1262 and GPS directly (no other software needed) and draws on the
@@ -970,8 +1026,8 @@ to the log.
 
 ### Ping / pong
 
-`/ping` sends the chat message `/ping`. A `/ping` heard from another station
-is answered with `!pong` after a random 1-4 s (at most once every 10 s), the
+`/ping` sends the chat message `/ping`. A `/ping` (also a padded one, `/ping ....`)
+heard from another station is answered with `!pong` after a random 1-4 s (at most once every 10 s), the
 same as ct154 and the laptop server do; `/pong off` stops that, `/pong on`
 switches it back (default on). Received pokes, pings and pongs and the ones
 this app sends are shown in grey; `/pings off` hides them in the chat,
@@ -1025,7 +1081,7 @@ and says "radio was reset - set up again" instead of failing every send.
   next start has a fix at once. This costs the ~52 mA above until the M5 LoRa
   or GPS app, LXMF Chat, a reboot or the power slider switches it off.
 
-## 9. Position messages
+## 10. Position messages
 
 Positions are ordinary chat messages, so the stock M5 LoRa app shows them as
 text:
@@ -1043,7 +1099,7 @@ them to GPX.
 **Privacy:** beacons are sent in clear text at full precision to anyone
 listening. Turn them off with `/beacon off` where that matters.
 
-## 10. Notes and quirks
+## 11. Notes and quirks
 
 - **TX power:** RadioLib 6.6 limits the SX1262 PA current to 60 mA, which caps
   the output at about 14 dBm whatever power is set. The firmware raises the
@@ -1060,12 +1116,13 @@ listening. Turn them off with `/beacon off` where that matters.
 - **Debug output:** never use the Heltec library's `RADIOLIB()` macro in the
   firmware: it prints to the serial port and corrupts the terminal screen.
 
-## 11. Repository layout
+## 12. Repository layout
 
 ```
 firmware/LoRa_SimpleChat/LoRa_SimpleChat.ino   Heltec V3 firmware
 firmware/LoRa_SimpleChat_XIAO/                 XIAO ESP32S3 + Wio-SX1262 firmware (XIAO only)
 firmware/LoRa_SimpleChat_HeltecV4/             Heltec V4.2 firmware (V4.2 only)
+firmware/LoRa_SimpleChat_RAK4631/              RAK4631 firmware (RAK4631 only)
 lorachat                                       terminal client (Python)
 install.sh                                     installs the terminal client
 server/lorachatd.py                            always-on service
@@ -1079,7 +1136,7 @@ cardputer/batteryguard/                        cz-batteryguard service (clean sh
 cardputer/poweroff/                            Power off launcher app
 ```
 
-## 12. Licence
+## 13. Licence
 
 This project is released under the MIT License, see [LICENSE](LICENSE).
 
@@ -1090,7 +1147,7 @@ from the MIT-licensed [cz-desk-mode](https://github.com/InstantComet/cz-desk-mod
 Libraries needed to build the firmware are installed separately under their
 own licences. Details in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## 13. Disclaimer
+## 14. Disclaimer
 
 This software and documentation are provided "as is", without warranty of any
 kind (see also the MIT License). You use, build, flash and install anything
