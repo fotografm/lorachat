@@ -83,6 +83,15 @@ PONG_TEXT     = "!pong"
 PONG_DELAY    = (1.0, 4.0)   # s, random wait before the answer
 PONG_GAP      = 10      # s, at most one answer in this time
 TEST_TEXTS    = (POKE_TEXT, PING_TEXT, PONG_TEXT)   # grey; hidden with /pings off
+
+
+def is_ping(text):
+    """True for "/ping" and for "/ping <anything>": the laptop server pads its pings
+    with dots ("/ping ....") so that ping and answer are on air equally long."""
+    t = text.strip().lower()
+    return t == PING_TEXT or t.startswith(PING_TEXT + " ")
+
+
 # Long-TX antenna test: Fn+Tab (or /longtx) asks ct154 for a 5 s SF12 burst and
 # shows a live signal meter meanwhile. Request = hidden frame "LTX" 0x01 + time
 # + HMAC-SHA256 code (shared secret in LONGTX_KEY, same key as on ct154).
@@ -1201,13 +1210,13 @@ class App:
             self.log.add({"kind": "pos_rx", "nick": nick, "pos": pos, "rssi": ev["rssi"], "snr": ev["snr"]})
             self.log.write_gpx()
             return
-        if (text.strip().lower() == PING_TEXT and st.pong and not st.pong_at
+        if (is_ping(text) and st.pong and not st.pong_at
                 and now() - st.last_pong >= PONG_GAP):
             st.pong_at = now() + random.uniform(*PONG_DELAY)
         line = "%s <%s> %s%s" % (clock, nick, text, sig)
         if reply:
             line += " (reply)"
-        st.add(TESTC if text.strip().lower() in TEST_TEXTS else WHITE, line)
+        st.add(TESTC if is_ping(text) or text.strip().lower() in TEST_TEXTS else WHITE, line)
         self.log.add({"kind": "rx", "nick": nick, "text": text, "reply": reply, "rssi": ev["rssi"], "snr": ev["snr"]})
 
     # ---- channel check

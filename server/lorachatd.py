@@ -69,6 +69,14 @@ PONG_TEXT = "!pong"
 PONG_DELAY = (1.0, 4.0) # s, random wait before the answer
 PONG_GAP = 10           # s, at most one answer in this time
 
+
+def is_ping(text):
+    """True for "/ping" and for "/ping <anything>": the laptop server pads its pings
+    with dots ("/ping ....") so that ping and answer are on air equally long."""
+    t = text.strip().lower()
+    return t == PING_TEXT or t.startswith(PING_TEXT + " ")
+
+
 # Sending a reply keeps the radio busy for a couple of seconds. There is a cap
 # on how much any radio may transmit each hour, so before answering a ping we
 # check there is still room. 2500 is about 2.5 seconds - a safe over-estimate of
@@ -581,7 +589,7 @@ class Service:
                 self.last_poke = ev["time"]
                 if self.poke:
                     self.next_poke = now + self.poke
-            if kind == "RX" and nick is not None and ev["text"].strip().lower() == PING_TEXT:
+            if kind == "RX" and nick is not None and is_ping(ev["text"]):
                 # tell the reply how well we heard this ping, so it can say so
                 self.pong_heard(nick, ev.get("rssi"), ev.get("snr"))
             if nick is None:

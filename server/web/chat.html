@@ -219,7 +219,8 @@ applyMode();
 // "/ping" = asks other nodes to answer "!pong". All three are test frames:
 // dim red (sent) / dim green (received), never numbered, shown until the
 // Pings/pokes button hides them. A pong may carry how the ping was heard,
-// "!pong <rssi> <snr> <pinger>", so any line starting "!pong " counts too.
+// "!pong <rssi> <snr> <pinger>", and a ping may be padded with dots, "/ping ....",
+// so any line starting "!pong " or "/ping " counts too.
 // The newest received !poke is shown under the meter.
 const TEST_TEXTS = ['!poke', '/ping', '!pong'];
 let showPokes = localStorage.getItem('lorachat-tests') !== '0';
@@ -229,7 +230,7 @@ function isPoke(ev) { return ev.nick && ev.nick !== '?' && (ev.text || '').trim(
 function isTest(ev) {
     if (!ev.nick || ev.nick === '?') return false;
     const t = (ev.text || '').trim().toLowerCase();
-    return TEST_TEXTS.includes(t) || t.startsWith('!pong ');
+    return TEST_TEXTS.includes(t) || t.startsWith('!pong ') || t.startsWith('/ping ');
 }
 function applyPokes() {
     logEl.classList.toggle('nopokes', !showPokes);
