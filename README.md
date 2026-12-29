@@ -222,7 +222,7 @@ shows the last 5 messages.
 | `/sf N` | spreading factor 7-12, the same on every station (default 12, [details](#spreading-factor)); `/sf` shows it |
 | `/time HH:MM` | set the clock by hand |
 | `/cca` | channel check before sending: show / `on` / `off` / margin `N` dB ([details](#channel-check-before-transmitting)) |
-| `/rxboost` | (so far V4.2 firmware only) SX1262 boosted receive gain: show / `on` / `off` (default off, kept in flash). Shows `RX Gain ON` or `OFF` as read back from the radio chip; also on the web chat's settings line. Lowered the receiver's own noise by about 1 dB on our Heltec V3 (measured without antenna); no use where outside noise sets the floor |
+| `/rxboost` | (V3 and V4.2 firmware) SX1262 boosted receive gain: show / `on` / `off` (default off, kept in flash). Shows `RX Gain ON` or `OFF` as read back from the radio chip; also on the web chat's settings line. Lowered the receiver's own noise by about 1 dB on our Heltec V3 (measured without antenna); no use where outside noise sets the floor |
 | `/clear` | clear the message list |
 | `/help` | list commands and keys |
 | `/exit` | quit the `lorachat` terminal at once (in picocom: Ctrl+A Ctrl+X) |
@@ -342,7 +342,7 @@ Heltec to host, as APC strings (`ESC _ lcx;... ESC \`), only in machine mode:
 
 | String | Meaning |
 |---|---|
-| `HI;nick;power;duty_ms;rx;tx;bad;uptime_s;sf;rxgain` | status, every 10 s (`sf` is missing in older firmware, which is always SF12; `rxgain` = `ON`/`OFF`/`?` read back from the radio chip, so far only in the V4.2 firmware) |
+| `HI;nick;power;duty_ms;rx;tx;bad;uptime_s;sf;rxgain` | status, every 10 s (`sf` is missing in older firmware, which is always SF12; `rxgain` = `ON`/`OFF`/`?` read back from the radio chip, only in V3 and V4.2 firmware with `/rxboost`) |
 | `RX;rssi;snr;frame as hex` | frame received |
 | `TX;airtime_ms;frame as hex` | frame sent |
 | `BAD;CRC/HDR/LOST;rssi;len` | damaged or lost frame |
@@ -587,7 +587,7 @@ Put the login on the proxy: anyone who gets in can transmit.
   messages, reads `869.525 SF12/125k -- My TX pwr
   -9dBm -- RX Gain OFF -- LTX answer on -- auto poke off -- duty 0.3% -- rx 2 tx 3 bad 0`:
   **My TX pwr** is this Heltec's transmit power, **RX Gain** the boosted receive
-  gain (`/rxboost`, so far V4.2 only) as read back from the chip, **LTX answer** the long-TX
+  gain (`/rxboost`, V3 and V4.2) as read back from the chip, **LTX answer** the long-TX
   answering switch, **auto poke** the automatic `!poke` interval. It stays
   visible with the meter off.
 - **Colours:** what this station transmits is **red**, what it receives is
