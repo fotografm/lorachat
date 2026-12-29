@@ -694,11 +694,11 @@ void help() {
   info("/r N text   reply to message #N");
   info("/nick NAME  set nickname (1-10 printable ASCII), now: " + nick);
   info("/power DBM  TX power -9..22, now: " + String(txPower) + " dBm");
-  info("/sf N       spreading factor 7-12, now: " + String(sf) + " (all stations must use the same)");
+  info("/sf [N]     show or set the spreading factor 7-12, now: " + String(sf) + " (all stations must use the same)");
   info("/time HH:MM set clock (lorachat sets it from the computer)    /clear  clear messages");
   info("/cca        channel check before TX: show;  /cca on|off;  /cca N  margin N dB above floor");
   info("Ctrl+L redraw (also after resizing)    Ctrl+U clear input line");
-  info("/exit       leave lorachat (in plain picocom: Ctrl+A then Ctrl+X)");
+  info("/exit       leave lorachat (also /quit; in plain picocom: Ctrl+A then Ctrl+X)");
 }
 
 void command(String line) {

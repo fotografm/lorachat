@@ -439,8 +439,8 @@ lorachat /dev/ttyACM0                 # or: picocom -b 115200 /dev/ttyACM0
 ```
 
 `lorachat` on its own tries `/run/lorachat/tty`, then `/dev/ttyUSB0`, then
-`/dev/ttyACM0`, so with a V3 Heltec also plugged in give it the port. For lorachatd with a XIAO, set `Environment=LORACHAT_PORT=/dev/ttyACM0`
-in `lorachatd.service`. Opening the port does not restart the XIAO.
+`/dev/ttyACM0`, so with a V3 Heltec also plugged in give it the port. For lorachatd with a XIAO, set `LORACHAT_PORT=/dev/ttyACM0`
+(how: [section 8](#8-lorachatd-service-web-chat-map-logs), settings). Opening the port does not restart the XIAO.
 
 ## 5. Heltec V4.2 firmware (V4.2 only)
 
@@ -767,7 +767,27 @@ Data (kept until you delete it):
 A virtual serial port, `/run/lorachat/tty`, still gives the Heltec's own
 terminal screen (`lorachat` uses it automatically).
 
-Settings, as environment variables in the unit file:
+Settings are environment variables. Put them in a file of their own, because
+`install-server.sh` replaces `lorachatd.service` every time it runs. For another
+port:
+
+```
+sudo mkdir -p /etc/systemd/system/lorachatd.service.d
+sudo nano /etc/systemd/system/lorachatd.service.d/local.conf
+```
+
+```
+[Service]
+Environment=LORACHAT_PORT=/dev/ttyACM0
+```
+
+```
+sudo systemctl daemon-reload
+sudo systemctl restart lorachatd
+```
+
+The installer never changes that file. If it finds `LORACHAT_` settings written
+into the unit itself, it moves them there once.
 
 | Variable | Default |
 |---|---|
@@ -1128,6 +1148,7 @@ install.sh                                     installs the terminal client
 server/lorachatd.py                            always-on service
 server/lorachatd.service                       systemd unit
 server/install-server.sh                       service installer (Debian 13)
+tests/test_install_conf.sh                     checks that the installer keeps your settings
 server/web/                                    landing, chat, map and signal log pages
 cardputer/lorachat_gps.py                      CardputerZero app
 cardputer/install.sh                           app installer

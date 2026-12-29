@@ -799,12 +799,12 @@ void help() {
   info("/nick NAME  set nickname (1-10 printable ASCII), now: " + nick);
   info("/rxcal [N]  RX level correction for the LNA, now " + String(rssiOffset) + " dB");
   info("/power DBM  TX output " + String(POWER_MIN) + ".." + String(POWER_MAX) + ", now: " + String(txPower) + " dBm");
-  info("/sf N       spreading factor 7-12, now: " + String(sf) + " (all stations must use the same)");
+  info("/sf [N]     show or set the spreading factor 7-12, now: " + String(sf) + " (all stations must use the same)");
   info("/time HH:MM set clock (lorachat sets it from the computer)    /clear  clear messages");
   info("/cca        channel check before TX: show;  /cca on|off;  /cca N  margin N dB above floor");
   info("/rxboost    boosted receive gain: show;  /rxboost on|off (little effect behind the V4 LNA)");
   info("Ctrl+L redraw (also after resizing)    Ctrl+U clear input line");
-  info("/exit       leave lorachat (in plain picocom: Ctrl+A then Ctrl+X)");
+  info("/exit       leave lorachat (also /quit; in plain picocom: Ctrl+A then Ctrl+X)");
 }
 
 void command(String line) {

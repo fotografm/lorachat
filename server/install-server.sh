@@ -12,7 +12,18 @@ mkdir -p /opt/lorachat/web
 install -m 755 lorachatd.py /opt/lorachat/lorachatd.py
 install -m 644 web/*.html web/*.js /opt/lorachat/web/
 install -m 755 ../lorachat /usr/local/bin/lorachat
-install -m 644 lorachatd.service /etc/systemd/system/lorachatd.service
+# --- keep settings (tests/test_install_conf.sh runs this part)
+UNIT=/etc/systemd/system/lorachatd.service
+# This installer replaces the unit. Settings written into it by hand (LORACHAT_PORT...)
+# move to a drop-in file, which is never touched again.
+own=$(grep -s '^Environment=.*LORACHAT_' $UNIT || true)
+if [ -n "$own" ] && [ ! -e $UNIT.d/local.conf ]; then
+    mkdir -p $UNIT.d
+    printf '[Service]\n%s\n' "$own" > $UNIT.d/local.conf
+    echo "Moved your settings to $UNIT.d/local.conf"
+fi
+install -m 644 lorachatd.service $UNIT
+# --- end keep settings
 systemctl daemon-reload
 systemctl enable lorachatd
 systemctl restart lorachatd
