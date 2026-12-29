@@ -50,6 +50,13 @@ switch) and the GPS port settings were learned by reading the MIT-licensed
 M5 apps <https://github.com/CardputerZero/Cap-LoRa-1262> and
 Cap-LoRa-1262-GPS. No source from them is included.
 
+## Station G2 board data
+
+The pin numbers, TCXO voltage, current limit and gain figures in
+`firmware/LoRa_SimpleChat_StationG2/` were read from the RNode firmware (Community
+Edition, GPL-3.0, <https://github.com/liberatedsystems/RNode_Firmware_CE>). No source
+code from it is included.
+
 ## Not included, installed separately
 
 These are needed to build the firmware and are covered by their own licences:
