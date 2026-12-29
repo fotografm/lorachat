@@ -245,7 +245,8 @@ class Service:
         self.ser = None
         self.buf = b""
         self.state = {"nick": "", "power": None, "duty_ms": 0, "rx": 0, "tx": 0, "bad": 0,
-                      "uptime": 0, "link": False, "freq": "869.525", "sf": 12, "bw": 125}
+                      "uptime": 0, "link": False, "freq": "869.525", "sf": 12, "bw": 125,
+                      "rx_gain": None}         # boosted RX gain read from the chip: ON, OFF, ?; None = not reported
         self.last_rssi = None
         self.last_snr = None
         self.clients = set()
@@ -525,6 +526,7 @@ class Service:
             # firmware with /sf reports its spreading factor last; older firmware is always SF12
             sf = int(f[9]) if len(f) >= 10 and f[9].isdigit() else 12
             self.state["sf"] = sf if 7 <= sf <= 12 else 12
+            self.state["rx_gain"] = f[10] if len(f) >= 11 and f[10] in ("ON", "OFF", "?") else None
             if first:
                 self.send_clock()
             self.broadcast({"type": "state", "state": self.state})

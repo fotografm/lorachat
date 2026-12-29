@@ -108,6 +108,7 @@ uint32_t meterUntil = 0;         // millis until which meter samples are sent, 0
 // channel check
 bool ccaOn = true;
 int ccaMargin = CCA_MARGIN_DB;
+bool rxBoost = false;            // SX1262 boosted RX gain (/rxboost), chip default is off
 float floorBuf[FLOOR_N];
 int floorLen = 0, floorPos = 0;
 uint32_t busyCount = 0;          // checks that found the channel busy
@@ -216,7 +217,8 @@ int hexVal(char c) {
 // Machine side channel for the lorachat service: APC strings (ESC _ ... ESC \),
 // which terminals ignore. Only sent after the service has switched it on
 // (OSC "lc;X=1"), so a plain picocom on the desktop never sees them.
-//   lcx;HI;nick;power;dutyUsedMs;rx;tx;bad;uptime   state
+//   lcx;HI;nick;power;dutyUsedMs;rx;tx;bad;uptime;sf;rxgain   state (rxgain: ON|OFF|?
+//                                                    read back from the radio chip)
 //   lcx;RX;rssi;snr;hexframe                         frame received
 //   lcx;TX;airMs;hexframe                            frame sent
 //   lcx;BAD;CRC|HDR|LOST;rssi;len                    damaged / lost frame
@@ -484,9 +486,24 @@ void addMsg(const Msg &src) {
   if (m.kind != 2) drawOled();
 }
 
+// Boosted RX gain as the SX1262 itself has it: register 0x08AC, 0x96 = boosted,
+// 0x94 = normal (power saving). RadioLib only writes it and never checks, and keeps
+// readRegister() protected, hence the derived struct.
+struct RegReader : SX1262 {
+  static int16_t read(SX1262 &r, uint16_t addr, uint8_t *v) { return (r.*(&RegReader::readRegister))(addr, v, 1); }
+};
+
+String rxGainText(uint8_t *raw = nullptr) {
+  uint8_t v = 0;
+  int16_t st = RegReader::read(radio, RADIOLIB_SX126X_REG_RX_GAIN, &v);
+  if (raw) *raw = v;
+  if (st != RADIOLIB_ERR_NONE) return "?";
+  return v == RADIOLIB_SX126X_RX_GAIN_BOOSTED ? "ON" : v == RADIOLIB_SX126X_RX_GAIN_POWER_SAVING ? "OFF" : "?";
+}
+
 void hello() {
   apc("HI;" + nick + ";" + String(txPower) + ";" + String(dutyUsedMs()) + ";" + String(rxCount) + ";" +
-      String(txCount) + ";" + String(crcCount + lostCount + hdrErrCount) + ";" + String(millis() / 1000) + ";" + String(sf));
+      String(txCount) + ";" + String(crcCount + lostCount + hdrErrCount) + ";" + String(millis() / 1000) + ";" + String(sf) + ";" + rxGainText());
 }
 
 void info(const String &s) {
@@ -785,6 +802,7 @@ void help() {
   info("/sf N       spreading factor 7-12, now: " + String(sf) + " (all stations must use the same)");
   info("/time HH:MM set clock (lorachat sets it from the computer)    /clear  clear messages");
   info("/cca        channel check before TX: show;  /cca on|off;  /cca N  margin N dB above floor");
+  info("/rxboost    boosted receive gain: show;  /rxboost on|off (little effect behind the V4 LNA)");
   info("Ctrl+L redraw (also after resizing)    Ctrl+U clear input line");
   info("/exit       leave lorachat (in plain picocom: Ctrl+A then Ctrl+X)");
 }
@@ -845,6 +863,22 @@ void command(String line) {
     int c = arg.indexOf(':');
     if (c < 1) { setStatus("Use /time HH:MM"); return; }
     setClock(arg.substring(0, c).toInt() % 24, arg.substring(c + 1).toInt() % 60, 0, false); setStatus("");
+  }
+  else if (cmd == "/rxboost") {
+    if (arg == "on" || arg == "off") {
+      bool want = arg == "on";
+      radio.standby();                     // the new gain is used from the next receive start
+      int st = radio.setRxBoostedGainMode(want);
+      startRx();
+      if (st != RADIOLIB_ERR_NONE || rxGainText() != (want ? "ON" : "OFF")) {
+        setStatus("RX Gain not changed, the radio reports " + rxGainText()); hello(); return;
+      }
+      rxBoost = want; prefs.putBool("rxboost", rxBoost);
+    }
+    else if (arg.length()) { setStatus("Use /rxboost, /rxboost on or /rxboost off"); return; }
+    uint8_t raw;
+    String g = rxGainText(&raw);           // what the chip has, not what we asked for
+    info("RX Gain " + (g == "?" ? "unknown, the radio reports 0x" + String(raw, HEX) : g)); setStatus(""); hello();
   }
   else if (cmd == "/cca") {
     if (arg == "on" || arg == "off") { ccaOn = arg == "on"; prefs.putBool("cca", ccaOn); }
@@ -1016,6 +1050,7 @@ void setup() {
   ccaOn = prefs.getBool("cca", true);
   ccaMargin = prefs.getInt("ccam", CCA_MARGIN_DB);
   rssiOffset = prefs.getInt("rxcal", RSSI_OFFSET);
+  rxBoost = prefs.getBool("rxboost", false);
 
   femOn();   // GC1109 powered and enabled before the radio starts
   int st = radio.begin(FREQUENCY, BANDWIDTH, sf, CODING_RATE, SYNC_WORD, chipPower(txPower), PREAMBLE);
@@ -1027,6 +1062,11 @@ void setup() {
   // RadioLib 6.6 begin() sets the PA current limit (OCP) to 60 mA, which caps the
   // output at about 14 dBm. 140 mA (same as the M5 app) allows the full 22 dBm.
   radio.setCurrentLimit(140.0);
+  // begin() resets the chip to normal gain, so only "on" needs setting
+  if (rxBoost && radio.setRxBoostedGainMode(true) != RADIOLIB_ERR_NONE) {
+    rxBoost = false;
+    Serial.print("setRxBoostedGainMode failed\r\n");
+  }
   startRx();
   drawOled();
   drawFull();
